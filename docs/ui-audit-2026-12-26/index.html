@@ -1,0 +1,207 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>OfflineAnswer · 显示异常复审</title><style>*{box-sizing:border-box}body{margin:0;color:#20242b;font:15px/1.85 "Segoe UI","Microsoft YaHei UI",sans-serif}html{scroll-padding-top:22px}.layout{display:grid;grid-template-columns:245px minmax(0,1fr);margin:auto;max-width:1290px;gap:46px;padding:0 4%}nav{position:sticky;top:0;align-self:start;max-height:100vh;overflow:auto;padding:38px 0}nav b{font-size:19px}nav a{display:block;font-size:13px;line-height:1.55;color:#364759;padding:5px 7px;border-radius:6px}nav a:hover{background:#eff4fa}.s2{font-weight:600;margin-top:12px}.s3{padding-left:17px}a{color:#0564b7;text-decoration:none}a:hover{text-decoration:underline}main{padding:42px 0 100px;min-width:0;overflow-wrap:anywhere}h1,h2,h3{line-height:1.45;color:#13171c}h1{font-size:31px;margin:0}h1+p{color:#646d7b;font-size:14px}h2{font-size:24px;border-top:1px solid #e4e7eb;margin-top:44px;padding-top:25px}h3{font-size:19px;margin:34px 0 16px}.tbl{overflow-x:auto}table{width:100%;border-collapse:collapse;min-width:470px;font-size:14px}th,td{padding:10px 12px;border-bottom:1px solid #e0e4eb;vertical-align:top}th{background:#f4f6f9;text-align:left}td:first-child{min-width:94px}li{margin:7px 0}ul,ol{padding-left:23px}code{font:14px/1.7 Consolas,monospace;background:#f2f5f8;padding:1px 4px;border-radius:4px}figure{margin:18px 0;background:#edf0f5;padding:18px 10px 10px;text-align:center;border-radius:10px}img{display:block;max-width:100%;height:auto;margin:auto}figcaption{font-size:13px;color:#4e596b;margin-top:8px}@media(max-width:920px){.layout{display:block}nav{display:none}main{padding-top:22px}h1{font-size:25px}}@media print{nav{display:none}.layout{display:block}figure,tr{break-inside:avoid}h2,h3{break-after:avoid}}</style><div class="layout"><nav><b>OfflineAnswer</b><a class="s2" href="#sec0">检查方法</a><a class="s2" href="#sec1">01　托盘与选择弹层</a><a class="s3" href="#sec2">01　托盘首开多出一圈，子菜单压住父菜单</a><a class="s3" href="#sec3">02　只有三个模型也会滚动</a><a class="s3" href="#sec4">03　窄屏原地展开时，已选模型消失在视口外</a><a class="s3" href="#sec5">04　下拉悬在正文上，点空白仍不收起</a><a class="s3" href="#sec6">05　键盘有焦点，画面没有对应提示</a><a class="s2" href="#sec7">02　设置窗口</a><a class="s3" href="#sec8">06　长模型名穿过右侧勾号，第二段信息被硬裁掉</a><a class="s3" href="#sec9">07　打开设置后切到深色，模型说明仍是深灰字</a><a class="s3" href="#sec10">08　常规切到在线服务，底板途中会指向另一页</a><a class="s3" href="#sec11">09　回环 HTTP 校验让人找不到要开的选项</a><a class="s2" href="#sec12">03　回答窗</a><a class="s3" href="#sec13">10　「换行／复制」遮住代码第一行</a><a class="s3" href="#sec14">11　同一条 B，翻页前后高度差 40.67 DIP</a><a class="s2" href="#sec15">04　截图与指示灯</a><a class="s3" href="#sec16">12　框选边界在相近灰底上会完全消失</a><a class="s3" href="#sec17">另需确认的行为变化</a><a class="s2" href="#sec18">05　已改善与尚未验证</a><a class="s2" href="#sec19">06　建议执行顺序</a><a class="s2" href="#sec20">07　补充图集</a></nav><main><h1>OfflineAnswer 2.0　界面显示异常复审</h1>
+<p>2026-12-26 · Windows · 150% 实机缩放 · 对照上一轮 UI 执行书</p>
+<p><strong>结论　暂不通过显示验收。</strong> 这版箭头已经清楚，菜单的选择关系比上一版好。现在最影响使用的是正文被控件遮住、当前模型在特定布局中消失、托盘首开几何异常。建议保留矢量箭头、12 DIP 弹层外圆角和现有分组，优先修正下面的测量、裁剪与状态问题。</p>
+<h2 id="sec0">检查方法</h2>
+<ul>
+<li>运行目录、Release 和独立测试宿主加载的 OfflineAnswer.dll 一致，SHA-256 前缀为 <strong>CA5A54B09661</strong>。在临时目录构建独立宿主，使用真实 Avalonia 窗口、模拟模型与回答、凭据替身、剪贴板替身。没有改产品源码、配置、系统显示设置或正在运行的程序。</li>
+<li><strong>实机交互</strong> 指在 Windows 中操作独立宿主的原生窗口。<strong>渲染测试</strong> 指将指定样例送入真实窗口或控件，读取布局尺寸、焦点和渲染结果。图集为测试宿主导出的控件图，不是以前的 HTML 样稿。窗口外部的 DWM 圆角、桌面合成、物理阴影和透明层不能仅凭控件图判断。</li>
+<li>图集中普通窗按 150% 输出，独立弹层按 1 倍导出以规避离屏渲染的二次缩放伪影。比较布局请看正文的 DIP 数值。真实弹层已用系统窗口画面交叉检查，未将导出伪影列为产品问题。</li>
+<li><strong>边界计算</strong> 覆盖 100%、125%、150%、200%，每档 162 对侧展/下拉位置，合计 648 对。包括负坐标、3 种工作区宽、1/3/13 项及不同锚点。给定父窗矩形时未发现越界或侧展相交。实机只有 150%，其余档位没有做桌面渲染。高对比度、系统关闭透明、真实混合 DPI、真实设备联网、真实桌面截图和帧时间未实测。</li>
+<li><strong>优先级</strong>　P1 会挡住内容、丢失选择线索或使窗口落位错误。P2 为可稳定复现的视觉与交互瑕疵。最后另列仅代码推断的风险。</li>
+</ul>
+<h2 id="sec1">01　托盘与选择弹层</h2>
+<h3 id="sec2">P1 · 01　托盘首开多出一圈，子菜单压住父菜单</h3>
+<figure><a href="screens/tray1.png" target="_blank"><img src="screens/tray1.png" alt="首开，注意退出下方和右侧"></a><figcaption>首开，注意退出下方和右侧</figcaption></figure>
+<figure><a href="screens/tray2.png" target="_blank"><img src="screens/tray2.png" alt="同一位置关闭再开"></a><figcaption>同一位置关闭再开</figcaption></figure>
+<p><strong>复现</strong>　新建托盘窗口，在同一锚点打开、关闭、重新打开。两轮独立宿主都出现首开异常，其中一轮保留正式窗口的 ShowInTaskbar=false。Windows 实际窗口也见到底部空带和右侧重叠。</p>
+<div class="tbl"><table>
+<thead>
+<tr>
+<th>150% 下的测量</th>
+<th align="right">首次</th>
+<th align="right">重开</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>父窗宽 × 高（DIP）</td>
+<td align="right">254.67 × 259.33</td>
+<td align="right">240 × 222</td>
+</tr>
+<tr>
+<td>父窗左边缘（物理像素）</td>
+<td align="right">670</td>
+<td align="right">670</td>
+</tr>
+<tr>
+<td>父窗右边缘</td>
+<td align="right">1052</td>
+<td align="right">1030</td>
+</tr>
+<tr>
+<td>子菜单卡片左边缘</td>
+<td align="right">1042</td>
+<td align="right">1042</td>
+</tr>
+<tr>
+<td>两层间隙</td>
+<td align="right"><strong>重叠 10 px</strong></td>
+<td align="right">相隔 12 px</td>
+</tr>
+</tbody></table></div>
+<p><strong>定位</strong>　<code>src/UI/TrayMenuWindow.axaml:4–10</code>、<code>TrayMenuWindow.axaml.cs:67–100、172–203</code> 与 <code>GlassSurface.cs:12–34</code>。侧展按预先计算的 bounds 定位，实际首次布局更大。原生装饰与客户区换算是排查方向，尚不能只凭差值认定唯一根因。</p>
+<p><strong>处理与验收</strong>　记录首个 Opened、布局完成和再次 Show 的 ClientSize、Bounds、ContentHost.Bounds 与屏幕坐标。统一实际可见父层尺寸，使用触发器 PointToScreen 及呈现后的父框定位。不要写死减 22 或 56 个像素。连续冷开和重开时，退出下方只留设计内边距，左右展开均保持 8 DIP 间隙，父框不挪动。</p>
+<h3 id="sec3">P1 · 02　只有三个模型也会滚动</h3>
+<figure><a href="screens/pick.png" target="_blank"><img src="screens/pick.png" alt="设置下拉，右侧竖线是滚动条"></a><figcaption>设置下拉，右侧竖线是滚动条</figcaption></figure>
+<figure><a href="screens/side1.png" target="_blank"><img src="screens/side1.png" alt="托盘下拉，三项之外只有管理命令"></a><figcaption>托盘下拉，三项之外只有管理命令</figcaption></figure>
+<p><strong>实机交互与渲染测试</strong>　2B、4B、deepseek-flash 三项都在屏幕内，右侧却出现滚动条。设置列表内容高 96 DIP，视口 93.33。托盘和回答窗同样需要 96，视口只有 92。细条出现在「本机／在线」旁，容易被误认为分隔线，滚动时末行还会微移。</p>
+<p><strong>定位</strong>　<code>src/UI/ModelPopupWindow.cs:76–84、142–149、493–504</code>。高度估算只加行、内距和分隔，外框左右上下各有 1 DIP 描边，150% 下又有取整。共享组件使三个入口一起受影响。</p>
+<p><strong>处理与验收</strong>　让同一套测量结果决定卡片外高和滚动视口，计入边框与取整。管理行固定留位。不要通过永久隐藏滚动条掩盖问题。1、3 项时 ScrollViewer 的有效滚动距离应为零，13 项时仍可滚动，最后一项完整可见。</p>
+<h3 id="sec4">P1 · 03　窄屏原地展开时，已选模型消失在视口外</h3>
+<figure><a href="screens/compact-mouse.png" target="_blank"><img src="screens/compact-mouse.png" alt="同框回退，已选的是第 13 项，首屏却没有勾"></a><figcaption>同框回退，已选的是第 13 项，首屏却没有勾</figcaption></figure>
+<figure><a href="screens/long.png" target="_blank"><img src="screens/long.png" alt="相同数据的侧展版本，已滚到最后一项"></a><figcaption>相同数据的侧展版本，已滚到最后一项</figcaption></figure>
+<p><strong>渲染测试</strong>　使用 12 个本机模型，把第 13 项在线模型设为当前项。直接调用实际的同框回退分支，分别按鼠标和键盘路径展开。列表内容 416 DIP，视口 122，初始偏移均为 0，键盘路径也没看到已选按钮获得焦点。独立侧展可以正确显示最后一项。没有通过改变系统分辨率触发此分支。</p>
+<p><strong>定位与修复</strong>　<code>src/UI/TrayMenuWindow.axaml.cs:258–289</code> 在挂入内容后立即 BringIntoView 和 Focus，且鼠标路径没有发出滚入请求。待新内容第一次有效布局后，两种打开方式都滚到当前项，仅键盘路径额外显示焦点。滚入后需确认条目上下边界均在视口内，返回与管理始终可见。</p>
+<h3 id="sec5">P2 · 04　下拉悬在正文上，点空白仍不收起</h3>
+<p><strong>实机交互</strong>　在常规页展开模式菜单，点击同一窗口内分组下方空白，等待退场时长后菜单和向上箭头仍停留，Esc 才恢复。菜单右侧还能看见后面绿色开关的轮廓。托盘子层压在密集内容上时也能辨认底下的字。</p>
+<p><strong>定位与修复</strong>　<code>SettingsWindow.axaml.cs:271–284、331–406</code> 只在两窗都失活时收起，点回已激活的所有者不会满足条件。在所有者层处理弹层外点击，排除触发器及子层，保证一次按下只触发一个动作。回答窗 <code>AnswerWindow.axaml.cs:137–159</code> 有相似判断，应独立回归。</p>
+<p><code>ModelPopupWindow.cs:472、496–506</code> 使用 Transparent 加半透明染色。主窗日志的 AcrylicBlur 不能代表子层也有模糊。可靠模糊不可用时提高遮盖或用实底，保留现有轮廓和影子。验收时把菜单放在黑白长文、明亮开关和深桌面上，不能从来源列背后辨认出真实文字。</p>
+<h3 id="sec6">P2 · 05　键盘有焦点，画面没有对应提示</h3>
+<p><strong>实机交互</strong>　设置中用 Esc 退回模式按钮，↓ 没有展开，Enter 可以展开。辅助功能树中 4B 已获得焦点，视觉上只有原有蓝勾，缺少独立焦点环。托盘测试中同样记录到按钮 Focus=True，却没有可见环。仅靠勾无法判断下一次 Enter 会执行哪一项。</p>
+<p><strong>定位与修复</strong>　<code>src/App.axaml:322–324</code> 依赖 :focus-visible，<code>ModelPopupWindow.cs:539–540、688–710</code> 与 <code>TrayMenuWindow.axaml.cs:373–384</code> 使用无导航方式的 Focus()。对键盘来源显式使用相应导航方式或独立显示焦点状态。设置与回答窗补 ↓ 打开。Tab 当前只退回触发器，验证下一步能按宿主顺序继续。验收用键盘从 4B 移到 2B，蓝勾仍在 4B，焦点环只在 2B。</p>
+<h2 id="sec7">02　设置窗口</h2>
+<h3 id="sec8">P1 · 06　长模型名穿过右侧勾号，第二段信息被硬裁掉</h3>
+<figure><a href="screens/name.png" target="_blank"><img src="screens/name.png" alt="第二行名称与蓝勾重叠，右侧没有省略号"></a><figcaption>第二行名称与蓝勾重叠，右侧没有省略号</figcaption></figure>
+<p><strong>渲染测试</strong>　使用带量化版本、上下文和后缀的长英文模型名。默认短名没有问题。长名从右侧勾号下穿过，描述完全不可见。底部同一文件名的错误提示倒是能正确换行。</p>
+<p><strong>定位与修复</strong>　<code>src/UI/SettingsWindow.axaml.cs:650–680</code> 在横向 StackPanel 中放名称、描述和错误，名称无宽度约束。改为有限宽网格，最后独立预留勾槽，缺失文件状态优先，空间不足时先隐藏非必要描述，再给名称尾部省略。悬停和读屏保留全名。测试 60 字英文、长中文、无空格文件名与缺失文件，勾和状态不得被挤掉。</p>
+<h3 id="sec9">P1 · 07　打开设置后切到深色，模型说明仍是深灰字</h3>
+<figure><a href="screens/toggle-dark.png" target="_blank"><img src="screens/toggle-dark.png" alt="先浅色打开，再切深色，说明几乎消失"></a><figcaption>先浅色打开，再切深色，说明几乎消失</figcaption></figure>
+<figure><a href="screens/dark-page2.png" target="_blank"><img src="screens/dark-page2.png" alt="直接用深色创建同一页时，说明可读"></a><figcaption>直接用深色创建同一页时，说明可读</figcaption></figure>
+<p><strong>渲染测试</strong>　对同一应用切换 Avalonia 主题，未改 Windows 全局主题。热切换后「轻量高速」「准确率优先」保留浅色主题的 #595E69。在 #2C2E34 上按资源值估算对比度约 2.09∶1。深色初建使用 #C1C6CF，约 7.91∶1。勾号也保留了旧色。</p>
+<p><strong>定位与修复</strong>　<code>SettingsWindow.axaml.cs:191–198、650–670</code> 初始化行时取了固定画刷，主题变化时只刷新部分元素。将说明、缺失状态与勾号改用动态资源，或统一刷新现存行，并检查已打开弹层和代码块。浅 → 深 → 浅均应与直接冷开对应主题一致。</p>
+<h3 id="sec10">P2 · 08　常规切到在线服务，底板途中会指向另一页</h3>
+<figure><a href="screens/nav-start.png" target="_blank"><img src="screens/nav-start.png" alt="切页调用后、动画首帧前的状态，目标白字先于底板出现"></a><figcaption>切页调用后、动画首帧前的状态，目标白字先于底板出现</figcaption></figure>
+<figure><a href="screens/nav-48.png" target="_blank"><img src="screens/nav-48.png" alt="约 48 毫秒采样，右侧已是在线服务，左侧底板落在本机模型"></a><figcaption>约 48 毫秒采样，右侧已是在线服务，左侧底板落在本机模型</figcaption></figure>
+<figure><a href="screens/nav-stable.png" target="_blank"><img src="screens/nav-stable.png" alt="动画稳定后才一致"></a><figcaption>动画稳定后才一致</figcaption></figure>
+<p><strong>渲染测试</strong>　冷开时原先的多行白字已修复。切页调用后同步取样仍见目标项白字落在浅底。约 48 ms 的取样中出现蓝底白字的「本机模型」，正文已是「在线服务」。同步取样不能证明每台机器都会把过渡起始状态显示到屏幕。</p>
+<p><strong>定位与修复</strong>　<code>SettingsWindow.axaml.cs:436–506</code> 先给目标项涂白，再按底板距离逐帧改变其他行字色。逻辑选中始终按目标索引。可以让选中底板直接到位，仅让正文淡入。若保留滑动，使用裁剪覆盖保持底板内外的文字对比，避免动画经过的行表现成选中状态。键盘与减少动态效果直接到位。</p>
+<h3 id="sec11">P2 · 09　回环 HTTP 校验让人找不到要开的选项</h3>
+<figure><a href="screens/loopback.png" target="_blank"><img src="screens/loopback.png" alt="输入回环 HTTP 示例后，纠错需要的开关落在可视区下方"></a><figcaption>输入回环 HTTP 示例后，纠错需要的开关落在可视区下方</figcaption></figure>
+<p><strong>渲染测试</strong>　在模拟在线服务页输入回环 HTTP 地址，未启用许可、未访问网络。顶部报错让用户启用「下方确认项」，可见区域最后一项却是「允许向此服务发送截图」。真正相关的开关在滚动区下方。两项权限相邻，容易误认。</p>
+<p><strong>处理</strong>　将仅限回环的 HTTP 选项紧跟在地址及校验结果之后。使用明确名称，不再用「下方确认项」指代。保持默认关闭和既有校验条件。对应 <code>SettingsWindow.axaml.cs:544–558</code> 及 <code>SettingsWindow.axaml</code> 中 LoopbackRow 的位置。</p>
+<h2 id="sec12">03　回答窗</h2>
+<h3 id="sec13">P1 · 10　「换行／复制」遮住代码第一行</h3>
+<figure><a href="screens/wrap.png" target="_blank"><img src="screens/wrap.png" alt="未聚焦时可以读到首行参数"></a><figcaption>未聚焦时可以读到首行参数</figcaption></figure>
+<figure><a href="screens/toolbar.png" target="_blank"><img src="screens/toolbar.png" alt="聚焦工具栏后，两个蓝色按钮直接压在代码上"></a><figcaption>聚焦工具栏后，两个蓝色按钮直接压在代码上</figcaption></figure>
+<p><strong>渲染测试</strong>　首行使用 <code>int calculate_positive_total(const int *numbers, int total_count) {</code>。让「换行」按钮获得焦点，参数和按钮重叠。鼠标移入同样使用这套可见性逻辑。横向滚动仍然存在，但不能解决操作栏遮挡。</p>
+<p><strong>定位与修复</strong>　<code>src/UI/AnswerWindow.axaml.cs:594–667</code> 把工具栏与代码滚动区放在同一 Grid 单元格，按钮位于顶部 4 DIP，代码顶距只有 10。将工具栏放进单独的行，或在首行接近工具区时预留固定高度。禁止悬停时临时挤动正文。隐藏时不能截获文本选择。验收覆盖长首行、横滚、复制后文字变长、切换换行和键盘聚焦。</p>
+<h3 id="sec14">P2 · 11　同一条 B，翻页前后高度差 40.67 DIP</h3>
+<figure><a href="screens/short.png" target="_blank"><img src="screens/short.png" alt="首次进入短答"></a><figcaption>首次进入短答</figcaption></figure>
+<figure><a href="screens/code.png" target="_blank"><img src="screens/code.png" alt="七行代码已全部可读，但正文下方留有过多空白"></a><figcaption>七行代码已全部可读，但正文下方留有过多空白</figcaption></figure>
+<figure><a href="screens/return.png" target="_blank"><img src="screens/return.png" alt="回到完全相同的短答，底栏明显下移"></a><figcaption>回到完全相同的短答，底栏明显下移</figcaption></figure>
+<p>两轮样例均复现。未手动拖动边框。窗口宽度均为 392 DIP。</p>
+<div class="tbl"><table>
+<thead>
+<tr>
+<th>步骤</th>
+<th align="right">实际窗高</th>
+<th align="right">正文需要</th>
+<th align="right">正文视口</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>初始 B</td>
+<td align="right">179.33</td>
+<td align="right">58</td>
+<td align="right">69.33</td>
+</tr>
+<tr>
+<td>七行函数</td>
+<td align="right">350</td>
+<td align="right">188</td>
+<td align="right">240</td>
+</tr>
+<tr>
+<td>返回 B</td>
+<td align="right">220</td>
+<td align="right">58</td>
+<td align="right">110</td>
+</tr>
+</tbody></table></div>
+<p><strong>定位与修复</strong>　<code>AnswerWindow.axaml.cs:269–299</code> 把已含 Margin 的 DesiredSize 再加上下 Margin。标题 12+12、底栏 14+14，正好对应后两次测得的额外 52 DIP。另查首次测量与窗口最小尺寸。让每个外边距只计一次，按实际布局宽度测量正文，合并回调时读取最新 view。验收 B ↔ 函数循环 10 次，同一条目稳定高度误差不超过 1 DIP，仍尊重手动调整。</p>
+<h2 id="sec15">04　截图与指示灯</h2>
+<h3 id="sec16">P1 · 12　框选边界在相近灰底上会完全消失</h3>
+<figure><a href="screens/select-255.png" target="_blank"><img src="screens/select-255.png" alt="白色测试背景"></a><figcaption>白色测试背景</figcaption></figure>
+<figure><a href="screens/select-128.png" target="_blank"><img src="screens/select-128.png" alt="与线条同色的背景，矩形完全消失"></a><figcaption>与线条同色的背景，矩形完全消失</figcaption></figure>
+<figure><a href="screens/select-28.png" target="_blank"><img src="screens/select-28.png" alt="深色测试背景"></a><figcaption>深色测试背景</figcaption></figure>
+<p>三张图都用同一个 262 × 78 的选区。直接调用 <code>src/UI/RegionCaptureWindow.cs:215–243</code> 中的 CaptureDrawOp，底图为合成纯色，未读取桌面。描边 RGB(128,134,144)，Alpha 仅 42/255。与背景同色时没有任何可见差异，浅底和深底都偏弱。</p>
+<p><strong>处理</strong>　保留安静的框选方式，优先用相邻的浅、深双线或根据边缘亮度选用可辨识描边，避免整屏压暗。测试浅、深、灰、文字密集四种背景。对角拖动时四条边都应能辨认，不能只靠记住起点判断范围。</p>
+<h3 id="sec17">另需确认的行为变化</h3>
+<p><strong>当前实现已经移除发送前的确认条。</strong> <code>AppController.cs:320–363</code> 仍检查在线截图权限，<code>RegionCaptureWindow.cs:151–181</code> 有效框选松手即返回字节，随后进入答题流程。上一版执行书中的接收主机、取消和发送按钮在这一版没有对应 UI。若这是有意采用的静默模式，需同步更新设计记录。若仍要求首次或更换接收方时确认，应恢复目标确认。没有进行真实发送，也没有证据表明关闭在线截图权限时仍会发送。</p>
+<p><strong>指示灯</strong>　运行、完成、警告、错误四态均绘制成功。设计尺寸 22 × 22 DIP，当前宿主读到窗口 Bounds 为 32 × 37.33 DIP，绘制以实际中心为准，定位和 lastCenter 却按 22 计算。见 <code>OpticalBeadWindow.cs:27、134–153、225–229</code>。下一轮核对原生可见范围和点击命中，尚未验证存在实际误点。四态图可在文末图集查看。</p>
+<h2 id="sec18">05　已改善与尚未验证</h2>
+<div class="tbl"><table>
+<thead>
+<tr>
+<th>界面</th>
+<th>本轮结论</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>设置</td>
+<td>常规首开四项可读，快捷键键帽、分段控件、自动转手动显示 6、普通在线页和长错误反馈可用。热切主题和超长模型名仍有例外。</td>
+</tr>
+<tr>
+<td>菜单</td>
+<td>矢量下拉和方向箭头、左勾、来源列、管理命令层级都更清楚。向左展开时图标同步镜像，Esc 分层退出。保留 12 DIP 弹层圆角。</td>
+</tr>
+<tr>
+<td>回答</td>
+<td>短答主次清楚，七行 C 函数已识别为代码并一次显示。加载、生成、取题失败和空态没有重复底栏提示。88 行正文达到 520 DIP 上限后在正文区滚动。</td>
+</tr>
+<tr>
+<td>仅代码风险</td>
+<td>设置固定 660 × 440 且不可缩放，工作区不足时居中可能越界。高对比度回退检查了实底，仍需验证所有自绘前景是否适配系统色。流式 AppendStream 仍有不带记录标识的延后滚到底部操作，快速翻页时需另测。</td>
+</tr>
+<tr>
+<td>测试限制</td>
+<td>本轮未运行整套业务回归，没有更换发布包。上述结论只覆盖列明的 UI 场景。控件图与测量用于复现，不作为 Windows 合成效果的逐像素基准。</td>
+</tr>
+</tbody></table></div>
+<h2 id="sec19">06　建议执行顺序</h2>
+<ol>
+<li><strong>先消除遮挡和误判。</strong> 修 10 的工具栏、06 的长名称、07 的热切主题、03 的当前项和 12 的框选线。用对应样例前后对照。</li>
+<li><strong>再统一窗口几何。</strong> 修 01 首开与 02 多余滚动条，随后修 11 重复外边距。补实际首开窗口测试，单测定位数学无法发现首开尺寸不对。</li>
+<li><strong>最后处理交互。</strong> 修 04 外点击与透字、05 键盘焦点、08 切页、09 回环纠错。把截图确认流程作为独立产品决定，避免混在圆角或动画修改里。</li>
+<li><strong>交付复验。</strong> 每项附构建哈希、缩放、主题、操作和结果。补 100%、125%、200% 真机、混合 DPI、关闭透明、高对比度和减少动态效果。未实测项继续保留标记。</li>
+</ol>
+<h2 id="sec20">07　补充图集</h2>
+<div class="tbl"><table>
+<thead>
+<tr>
+<th>场景</th>
+<th>检查图</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>设置</td>
+<td><a href="screens/general.png">常规</a> · <a href="screens/page1.png">快捷键</a> · <a href="screens/page2.png">本机</a> · <a href="screens/page3.png">在线</a> · <a href="screens/manual.png">手动线程</a> · <a href="screens/long-general.png">长名称触发器</a></td>
+</tr>
+<tr>
+<td>深色</td>
+<td><a href="screens/dark-general.png">常规</a> · <a href="screens/dark-page3.png">在线</a> · <a href="screens/dark-short.png">短答</a> · <a href="screens/dark-code.png">代码</a></td>
+</tr>
+<tr>
+<td>托盘</td>
+<td><a href="screens/side2-owner.png">向右</a> · <a href="screens/side3-owner.png">向左</a> · <a href="screens/compact.png">同框键盘路径</a> · <a href="screens/more.png">更多操作</a></td>
+</tr>
+<tr>
+<td>回答</td>
+<td><a href="screens/loading.png">加载</a> · <a href="screens/running.png">生成中</a> · <a href="screens/failed.png">失败</a> · <a href="screens/empty.png">空态</a> · <a href="screens/nokeys.png">未注册快捷键</a> · <a href="screens/narrow.png">窄窗长名称</a> · <a href="screens/large.png">88 行</a></td>
+</tr>
+<tr>
+<td>指示灯</td>
+<td><a href="screens/beadRunning.png">运行</a> · <a href="screens/beadCompleted.png">完成</a> · <a href="screens/beadWarning.png">警告</a> · <a href="screens/beadError.png">错误</a></td>
+</tr>
+</tbody></table></div>
+<p><a href="measurements.txt">关键测量记录</a> · <a href="../ui-handoff/README.md">上一轮执行书</a></p>
+</main></div></html>

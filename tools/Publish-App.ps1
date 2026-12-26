@@ -1,0 +1,185 @@
+﻿param(
+    [ValidateSet('Debug', 'Release')][string]$Configuration = 'Release',
+    [string]$TargetRoot = (Split-Path $PSScriptRoot),
+    [string]$Version = '',
+    [switch]$SkipKill,
+    [bool]$KeepRollback = $true
+)
+
+$ErrorActionPreference = 'Stop'
+$repoRoot = Split-Path $PSScriptRoot
+$project = Join-Path $repoRoot 'src\OfflineAnswer.csproj'
+$resolvedTarget = [IO.Path]::GetFullPath($TargetRoot).TrimEnd('\')
+$runtime = Join-Path $resolvedTarget '.offlineanswer'
+$launcherPath = Join-Path $resolvedTarget 'OfflineAnswer.exe'
+$rollbackRoot = Join-Path $resolvedTarget '.offlineanswer.rollback'
+
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    [xml]$csproj = Get-Content -LiteralPath $project -Raw
+    $Version = [string]($csproj.Project.PropertyGroup.Version | Select-Object -First 1)
+    if ([string]::IsNullOrWhiteSpace($Version)) { $Version = '0.0.0' }
+}
+
+$stageRoot = Join-Path ([IO.Path]::GetTempPath()) ("OfflineAnswer-Stage-" + [guid]::NewGuid().ToString('N'))
+$stageRuntime = Join-Path $stageRoot '.offlineanswer'
+$stageLauncher = Join-Path $stageRoot 'OfflineAnswer.exe'
+$keepDirs = @('engine-13045', 'model', 'knowledge', 'library', 'library-cache', 'licenses', 'temp')
+
+try {
+    $null = New-Item -ItemType Directory -Force $stageRuntime
+
+    $publishArgs = @(
+        'publish', $project,
+        '-c', $Configuration,
+        '-r', 'win-x64',
+        '--self-contained', 'true',
+        '-o', $stageRuntime,
+        '--nologo'
+    )
+    if ($Configuration -eq 'Release') {
+        $publishArgs += @('-p:DebugType=None', '-p:DebugSymbols=false')
+    }
+
+    Write-Host "Publishing OfflineAnswer v$Version ($Configuration) to staging -> $stageRuntime"
+    & dotnet @publishArgs
+    if ($LASTEXITCODE -ne 0) {
+        throw "dotnet publish failed with exit code $LASTEXITCODE."
+    }
+
+    $sdkRoot = 'C:\Program Files\dotnet'
+    $hostModelDll = Get-ChildItem "$sdkRoot\sdk" -Recurse -Filter 'Microsoft.NET.HostModel.dll' -ErrorAction SilentlyContinue |
+        Where-Object { $_.FullName -notmatch 'net472' } |
+        Sort-Object FullName -Descending |
+        Select-Object -First 1
+    if (-not $hostModelDll) {
+        throw 'Could not locate Microsoft.NET.HostModel.dll in the .NET SDK.'
+    }
+
+    $apphostTemplate = Get-ChildItem "$sdkRoot\packs\Microsoft.NETCore.App.Host.win-x64" -Recurse -Filter 'apphost.exe' -ErrorAction SilentlyContinue |
+        Sort-Object FullName -Descending |
+        Select-Object -First 1
+    if (-not $apphostTemplate) {
+        throw 'Could not locate apphost.exe template in the .NET SDK.'
+    }
+
+    $stageRuntimeExe = Join-Path $stageRuntime 'OfflineAnswer.exe'
+    $stageRuntimeDll = Join-Path $stageRuntime 'OfflineAnswer.dll'
+    if (-not (Test-Path -LiteralPath $stageRuntimeExe)) {
+        throw "Expected staged runtime executable not found: $stageRuntimeExe"
+    }
+
+    Add-Type -Path $hostModelDll.FullName
+    [Microsoft.NET.HostModel.AppHost.HostWriter]::CreateAppHost(
+        $apphostTemplate.FullName,
+        $stageLauncher,
+        '.offlineanswer\OfflineAnswer.dll',
+        $true,
+        $stageRuntimeExe,
+        $false
+    )
+
+    # Verify staged output before touching target directory.
+    foreach ($required in @($stageLauncher, $stageRuntimeExe, $stageRuntimeDll, (Join-Path $stageRuntime 'Avalonia.Base.dll'))) {
+        if (-not (Test-Path -LiteralPath $required)) {
+            throw "Staged publish verification failed: missing $required"
+        }
+    }
+    if ($Configuration -eq 'Release') {
+        $pdbs = @(Get-ChildItem -LiteralPath $stageRuntime -Filter '*.pdb' -Recurse -ErrorAction SilentlyContinue)
+        if ($pdbs.Count -gt 0) {
+            throw "Staged Release publish unexpectedly contains PDB files: $($pdbs.Name -join ', ')"
+        }
+    }
+    $legacyWinUi = @(Get-ChildItem -LiteralPath $stageRuntime -Filter 'Microsoft.UI.Xaml*' -ErrorAction SilentlyContinue)
+    if ($legacyWinUi.Count -gt 0) {
+        throw "Staged publish unexpectedly contains legacy WinUI artifacts: $($legacyWinUi.Name -join ', ')"
+    }
+
+    $entryHash = (Get-FileHash -LiteralPath $stageRuntimeDll -Algorithm SHA256).Hash
+    $launcherHash = (Get-FileHash -LiteralPath $stageLauncher -Algorithm SHA256).Hash
+    $manifest = [ordered]@{
+        version          = $Version
+        configuration    = $Configuration
+        built_at         = [DateTimeOffset]::Now.ToString('o')
+        entry_dll_sha256 = $entryHash
+        launcher_sha256  = $launcherHash
+    }
+    $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $stageRuntime 'build-manifest.json') -Encoding UTF8
+
+    # Stop ONLY processes executing from the specified TargetRoot.
+    if (-not $SkipKill) {
+        $targetPrefix = $resolvedTarget + '\'
+        $targets = Get-CimInstance Win32_Process | Where-Object {
+            ($_.Name -in @('OfflineAnswer.exe', 'llama-server.exe')) -and
+            $_.ExecutablePath -and
+            $_.ExecutablePath.StartsWith($targetPrefix, [StringComparison]::OrdinalIgnoreCase)
+        }
+        foreach ($proc in $targets) {
+            $p = Get-Process -Id $proc.ProcessId -ErrorAction SilentlyContinue
+            if ($p) {
+                $null = $p.CloseMainWindow()
+                if (-not $p.WaitForExit(1500)) {
+                    Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue
+                }
+            }
+        }
+        if ($targets) { Start-Sleep -Milliseconds 300 }
+    }
+
+    # Backup existing target binaries for rollback before swapping.
+    $hasRollback = $false
+    if ($KeepRollback -and (Test-Path -LiteralPath $runtime)) {
+        if (Test-Path -LiteralPath $rollbackRoot) {
+            Remove-Item -LiteralPath $rollbackRoot -Recurse -Force
+        }
+        $rollbackRuntime = Join-Path $rollbackRoot '.offlineanswer'
+        $null = New-Item -ItemType Directory -Force $rollbackRuntime
+        if (Test-Path -LiteralPath $launcherPath) {
+            Copy-Item -LiteralPath $launcherPath -Destination (Join-Path $rollbackRoot 'OfflineAnswer.exe') -Force
+        }
+        Get-ChildItem -LiteralPath $runtime -Force | Where-Object {
+            ($_.PSIsContainer -and $_.Name -notin $keepDirs) -or
+            (-not $_.PSIsContainer -and $_.Name -ne '使用说明.md')
+        } | ForEach-Object {
+            Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $rollbackRuntime $_.Name) -Recurse -Force
+        }
+        $hasRollback = $true
+    }
+
+    try {
+        $null = New-Item -ItemType Directory -Force $resolvedTarget
+        $null = New-Item -ItemType Directory -Force $runtime
+
+        # Remove old app artifacts while preserving data directories and 使用说明.md.
+        Get-ChildItem -LiteralPath $runtime -Force | Where-Object {
+            ($_.PSIsContainer -and $_.Name -notin $keepDirs) -or
+            (-not $_.PSIsContainer -and $_.Name -ne '使用说明.md')
+        } | ForEach-Object {
+            Remove-Item -LiteralPath $_.FullName -Recurse -Force
+        }
+
+        Copy-Item -Path (Join-Path $stageRuntime '*') -Destination $runtime -Recurse -Force
+        Copy-Item -LiteralPath $stageLauncher -Destination $launcherPath -Force
+    }
+    catch {
+        if ($hasRollback -and (Test-Path -LiteralPath $rollbackRoot)) {
+            Write-Warning "Swap failed; restoring previous version from $rollbackRoot"
+            $rollbackRuntime = Join-Path $rollbackRoot '.offlineanswer'
+            if (Test-Path -LiteralPath (Join-Path $rollbackRoot 'OfflineAnswer.exe')) {
+                Copy-Item -LiteralPath (Join-Path $rollbackRoot 'OfflineAnswer.exe') -Destination $launcherPath -Force
+            }
+            if (Test-Path -LiteralPath $rollbackRuntime) {
+                Copy-Item -Path (Join-Path $rollbackRuntime '*') -Destination $runtime -Recurse -Force
+            }
+        }
+        throw
+    }
+
+    Get-Item -LiteralPath $launcherPath | Select-Object FullName, Length, LastWriteTime
+    Write-Host "Publish succeeded: v$Version ($entryHash)"
+}
+finally {
+    if (Test-Path -LiteralPath $stageRoot) {
+        Remove-Item -LiteralPath $stageRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}

@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+<title>OfflineAnswer · 浮答</title>
+<defs>
+<linearGradient id="base" x2=".2" y2="1"><stop stop-color="#fff"/><stop offset=".7" stop-color="#f6f6fa"/><stop offset="1" stop-color="#eaeaf1"/></linearGradient>
+<linearGradient id="back" x2=".38" y2="1"><stop stop-color="#c6eaff"/><stop offset=".56" stop-color="#8ad0ff"/><stop offset="1" stop-color="#66baff"/></linearGradient>
+<linearGradient id="front" x1=".24" y1="0" x2=".64" y2="1"><stop stop-color="#2099ff"/><stop offset=".45" stop-color="#007cfa"/><stop offset="1" stop-color="#005ee5"/></linearGradient>
+<linearGradient id="light" x2="0" y2="1"><stop stop-color="#fff" stop-opacity=".35"/><stop offset=".07" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
+<path id="tile" d="M256 16H342C439 16 496 64 496 170V342C496 448 439 496 342 496H170C73 496 16 448 16 342V170C16 64 73 16 170 16Z"/>
+<path id="reply" d="M131 409V239C131 201 157 175 195 175H388C426 175 452 201 452 239V325C452 363 426 389 388 389H187Q180 389 175 394L148 417Q131 430 131 409Z"/>
+<filter id="shadow" x="-10%" y="-10%" width="120%" height="120%"><feGaussianBlur stdDeviation="5"/></filter>
+</defs>
+<use href="#tile" y="5" fill="#172344" opacity=".22" filter="url(#shadow)"/>
+<use href="#tile" fill="url(#base)" stroke="#dbdfe8" stroke-width="1.2"/>
+<rect x="64" y="100" width="294" height="213" rx="60" fill="url(#back)"/>
+<use href="#reply" fill="url(#front)"/>
+<path d="M131 313V239C131 201 157 175 195 175H358V253Q358 313 298 313Z" fill="#00c4ff" opacity=".24"/>
+<use href="#reply" fill="url(#light)"/>
+<rect x="200" y="267" width="202" height="34" rx="17" fill="#fff"/>
+</svg>

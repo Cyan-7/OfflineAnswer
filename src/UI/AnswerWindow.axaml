@@ -1,0 +1,103 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:OfflineAnswer"
+        x:Class="OfflineAnswer.AnswerWindow"
+        Width="392" MinWidth="340"
+        Height="144" MinHeight="112"
+        CanResize="True"
+        ShowInTaskbar="False"
+        Topmost="True"
+        SystemDecorations="Full"
+        ExtendClientAreaToDecorationsHint="True"
+        ExtendClientAreaChromeHints="NoChrome"
+        ExtendClientAreaTitleBarHeightHint="-1"
+        Background="Transparent">
+  <Grid x:Name="ContentHost"
+        Background="{DynamicResource OAGlassTint}"
+        RowDefinitions="Auto,*,Auto">
+    <Border Grid.Row="0" Height="1" VerticalAlignment="Top" Background="{DynamicResource OATopSheen}" IsHitTestVisible="False" />
+
+    <!-- The same header aligns the idle mode row, progress and history navigation. -->
+    <Grid Grid.Row="0" x:Name="TitleGrip" Background="Transparent" Margin="16,12,16,12"
+          MinHeight="28" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+      <TextBlock x:Name="IdleModeLabel" Classes="Body" Text="答题模式"
+                 VerticalAlignment="Center" IsVisible="False" />
+      <TextBlock x:Name="State" Grid.Column="0" FontSize="14"
+                 VerticalAlignment="Center" IsVisible="False" />
+
+      <StackPanel x:Name="PagerPanel" Grid.Column="0" Orientation="Horizontal" Spacing="4"
+                  VerticalAlignment="Center" IsVisible="False">
+        <Button x:Name="PrevHistory" Classes="IconBtn"
+                AutomationProperties.Name="上一条回答" Click="OnPrevHistory" />
+        <TextBlock x:Name="HistoryCounter" FontSize="12" Foreground="{DynamicResource OAMuted}"
+                   VerticalAlignment="Center" Margin="2,0" />
+        <Button x:Name="NextHistory" Classes="IconBtn"
+                AutomationProperties.Name="下一条回答" Click="OnNextHistory" />
+      </StackPanel>
+
+      <Button Grid.Column="2" x:Name="Mode" Classes="TriggerPill" MaxWidth="190"
+              AutomationProperties.Name="切换答题模式" Click="OnModeClick" />
+    </Grid>
+
+    <Border Grid.Row="0" x:Name="IdleRule" Height="1" Margin="16,0" VerticalAlignment="Bottom"
+            Background="{DynamicResource OARule}" IsVisible="False" IsHitTestVisible="False" />
+    <!-- Scroll hairline -->
+    <Border Grid.Row="0" x:Name="TopRule" Height="1" VerticalAlignment="Bottom"
+            Background="{DynamicResource OARule}" Opacity="0" IsHitTestVisible="False" />
+
+    <!-- Middle body -->
+    <Grid Grid.Row="1">
+      <!-- Keep each shortcut next to its action, even with just one registered key. -->
+      <StackPanel x:Name="EmptyState" VerticalAlignment="Center" HorizontalAlignment="Stretch"
+                  Margin="12,20,12,24" Spacing="12">
+        <UniformGrid Rows="1" x:Name="ShortcutGrid">
+          <StackPanel x:Name="TextHintRow" Spacing="10" Margin="4,0">
+            <TextBlock Text="选中文字" Classes="Body" HorizontalAlignment="Center" />
+            <Border HorizontalAlignment="Center" Background="{DynamicResource OAKeyFill}" CornerRadius="6" Padding="10,5">
+              <TextBlock x:Name="TextKeyLabel" FontSize="12" FontWeight="Medium" TextAlignment="Center" TextWrapping="Wrap" />
+            </Border>
+          </StackPanel>
+          <StackPanel x:Name="ShotHintRow" Spacing="10" Margin="4,0">
+            <TextBlock Text="框选题目" Classes="Body" HorizontalAlignment="Center" />
+            <Border HorizontalAlignment="Center" Background="{DynamicResource OAKeyFill}" CornerRadius="6" Padding="10,5">
+              <TextBlock x:Name="ShotKeyLabel" FontSize="12" FontWeight="Medium" TextAlignment="Center" TextWrapping="Wrap" />
+            </Border>
+          </StackPanel>
+        </UniformGrid>
+        <Button x:Name="OpenSettings" Content="设置快捷键" Classes="Ghost"
+                HorizontalAlignment="Center" Margin="0,2,0,0"
+                AutomationProperties.Name="设置快捷键" Click="OnOpenSettings" />
+      </StackPanel>
+
+      <ProgressBar x:Name="Progress" VerticalAlignment="Center" Margin="20,0"
+                   Height="2" Minimum="0" Maximum="100"
+                   Foreground="{DynamicResource OAAccent}" IsVisible="False" />
+
+      <ScrollViewer x:Name="Scroll" HorizontalScrollBarVisibility="Disabled"
+                    VerticalScrollBarVisibility="Auto">
+        <StackPanel x:Name="ContentStack" Margin="16,0,16,4" Spacing="6">
+          <TextBlock x:Name="QuestionHeader" FontSize="13" Foreground="{DynamicResource OAMuted}"
+                     TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" IsVisible="False" />
+          <StackPanel x:Name="Blocks" Spacing="8" />
+          <TextBlock x:Name="SourceFooter" Classes="Detail" IsVisible="False" Margin="0,2,0,0" />
+        </StackPanel>
+      </ScrollViewer>
+    </Grid>
+
+    <!-- Bottom bar: hidden when idle -->
+    <Border Grid.Row="2" x:Name="BottomRule" Height="1" VerticalAlignment="Top"
+            Background="{DynamicResource OARule}" Opacity="0" IsHitTestVisible="False" />
+    <Grid Grid.Row="2" x:Name="FooterBar" Margin="16,14,16,14"
+          ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6" IsVisible="False">
+      <Grid x:Name="StatusPanel" ColumnDefinitions="Auto,*" ColumnSpacing="7" VerticalAlignment="Center">
+        <Ellipse x:Name="StatusDot" Width="6" Height="6" VerticalAlignment="Center" />
+        <TextBlock Grid.Column="1" x:Name="StatusText" FontSize="12" FontWeight="Normal" TextWrapping="NoWrap"
+                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+      </Grid>
+      <Button Grid.Column="1" x:Name="MoreButton" Classes="IconBtn"
+              AutomationProperties.Name="更多操作" IsVisible="False" Click="OnMore" />
+      <local:SpringButton Grid.Column="2" x:Name="PrimaryAction" Classes="Primary"
+                          Height="30" Padding="14,0" Click="OnPrimaryAction" />
+    </Grid>
+  </Grid>
+</Window>

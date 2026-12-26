@@ -1,0 +1,77 @@
+[
+  {
+    "id": "Q001",
+    "question": "分析下列顺序搜索算法在最坏情况下的时间复杂度。\n\n```c\nint seqSearch(int a[], int n, int k) {\n    for (int i = 0; i < n; i++)\n        if (a[i] == k) return i;\n    return -1;\n}\n```\n\n- 选项：\n  - A. O(1)\n  - B. O(log n)\n  - C. O(n)\n  - D. O(n²)",
+    "answer": "C"
+  },
+  {
+    "id": "Q002",
+    "question": "分析下列算法的时间复杂度。\n\n```c\nsum = 0;\nfor (i = 1; i <= n; i++)\n    for (j = 1; j <= i; j++)\n        sum = sum + i * j;\n```\n\n- 选项：\n  - A. O(n)\n  - B. O(n log n)\n  - C. O(n²)\n  - D. O(2ⁿ)",
+    "answer": "C"
+  },
+  {
+    "id": "Q003",
+    "question": "分析下列二分搜索算法的时间复杂度。\n\n```c\nint BinarySearch(int a[], int x, int l, int r) {\n    while (l <= r) {\n        int m = (l + r) / 2;\n        if (x == a[m]) return m;\n        if (x < a[m]) r = m - 1; else l = m + 1;\n    }\n    return -1;\n}\n```\n\n- 选项：\n  - A. O(1)\n  - B. O(log n)\n  - C. O(n)\n  - D. O(n²)",
+    "answer": "B"
+  },
+  {
+    "id": "Q004",
+    "question": "分析下列递归算法的时间复杂度。\n\n```c\nint fib(int n) {\n    if (n <= 1) return 1;\n    return fib(n - 1) + fib(n - 2);\n}\n```\n\n- 选项：\n  - A. O(n)\n  - B. O(n log n)\n  - C. O(n²)\n  - D. O(2ⁿ)",
+    "answer": "D"
+  },
+  {
+    "id": "Q005",
+    "question": "分析下列归并排序算法的时间复杂度（merge 过程为 O(n)）。\n\n```c\nvoid mergeSort(int a[], int l, int r) {\n    if (l == r) return;\n    int m = (l + r) / 2;\n    mergeSort(a, l, m);\n    mergeSort(a, m + 1, r);\n    merge(a, l, m, r); // O(n)\n}\n```\n\n- 选项：\n  - A. O(log n)\n  - B. O(n)\n  - C. O(n log n)\n  - D. O(n²)",
+    "answer": "C"
+  },
+  {
+    "id": "Q006",
+    "question": "分析下列回溯法框架遍历子集树所需的时间。\n\n```c\nvoid backtrack(int t) {\n    if (t > n) output(x);\n    else for (int i = f(n,t); i <= g(n,t); i++) {\n        x[t] = h(i);\n        if (constraint(t) 且 bound(t)) backtrack(t + 1);\n    }\n}\n```\n\n- 选项：\n  - A. O(n)\n  - B. O(n²)\n  - C. O(2ⁿ)\n  - D. O(n!)",
+    "answer": "C"
+  },
+  {
+    "id": "Q007",
+    "question": "分析下列矩阵连乘动态规划算法的时间复杂度。\n\n```c\nfor (r = 2; r <= n; r++)\n    for (i = 1; i <= n - r + 1; i++) {\n        j = i + r - 1;\n        m[i][j] = m[i+1][j] + p[i-1]*p[i]*p[j];\n        for (k = i + 1; k < j; k++) {\n            t = m[i][k] + m[k+1][j] + p[i-1]*p[k]*p[j];\n            if (t < m[i][j]) m[i][j] = t;\n        }\n    }\n```\n\n- 选项：\n  - A. O(n²)\n  - B. O(n³)\n  - C. O(n log n)\n  - D. O(2ⁿ)",
+    "answer": "B"
+  },
+  {
+    "id": "Q008",
+    "question": "活动已按结束时间非减序排列，分析下列贪心选择算法的时间复杂度。\n\n```c\nA = {1}; j = 1;\nfor (i = 2; i <= n; i++)\n    if (s[i] >= f[j]) {\n        A = A 加入 i;\n        j = i;\n    }\nreturn A;\n```\n\n- 选项：\n  - A. O(1)\n  - B. O(log n)\n  - C. O(n)\n  - D. O(n log n)",
+    "answer": "C"
+  },
+  {
+    "id": "Q009",
+    "question": "分析下列哈夫曼算法的时间复杂度（Q 为最小堆）。\n\n```c\n初始化最小堆 Q，含 n 个权值为 w[i] 的结点;\nwhile (Q.size() > 1) {\n    x = Q.removeMin();\n    y = Q.removeMin();\n    z = 新结点(权值 = x.w + y.w, 左右孩子 x、y);\n    Q.put(z);\n}\n```\n\n- 选项：\n  - A. O(n)\n  - B. O(n log n)\n  - C. O(n²)\n  - D. O(2ⁿ)",
+    "answer": "B"
+  },
+  {
+    "id": "Q010",
+    "question": "分析下列素数测试算法的时间复杂度。\n\n```c\nint prime(int n) {\n    for (int i = 2; i <= sqrt(n); i++)\n        if (n % i == 0) return 0;\n    return 1;\n}\n```\n\n- 选项：\n  - A. O(1)\n  - B. O(log n)\n  - C. O(√n)\n  - D. O(n)",
+    "answer": "C"
+  },
+  {
+    "id": "Q035",
+    "question": "在 C++ 中，下列哪个是引用传递的正确声明？\n- 选项：\n  - A. void func(int &x)\n  - B. void func(int *x)\n  - C. void func(int x)\n  - D. void func(int[] x)",
+    "answer": "A"
+  },
+  {
+    "id": "Q038",
+    "question": "以下哪个是 C++ 中的多态实现方式？\n- 选项：\n  - A. 函数重载\n  - B. 运算符重载\n  - C. 虚函数\n  - D. 模板",
+    "answer": "C"
+  },
+  {
+    "id": "Q041",
+    "question": "在 C++ 中，以下哪个是正确的继承方式？\n- 选项：\n  - A. class B : public A\n  - B. class B : A\n  - C. class B extends A\n  - D. class B : private A",
+    "answer": "A"
+  },
+  {
+    "id": "Q042",
+    "question": "以下哪个是 C++ 中正确的异常处理？\n- 选项：\n  - A. try-catch\n  - B. throw-catch\n  - C. try-throw\n  - D. catch-throw",
+    "answer": "A"
+  },
+  {
+    "id": "Q043",
+    "question": "以下哪个是 C++ 中正确的模板定义？\n- 选项：\n  - A. template <typename T>\n  - B. template <class T>\n  - C. template T\n  - D. template <T>",
+    "answer": "A"
+  }
+]

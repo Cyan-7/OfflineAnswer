@@ -1,0 +1,22 @@
+# .NET build outputs
+[Bb]in/
+[Oo]bj/
+*.user
+*.suo
+*.pdb
+.vs/
+
+# Published launcher, runtime, rollback, build backups & release packages
+/OfflineAnswer.exe
+/.offlineanswer/*
+!/.offlineanswer/使用说明.md
+!/.offlineanswer/licenses/
+!/.offlineanswer/knowledge/
+/.offlineanswer.rollback/
+/.build/
+/dist/
+/library/
+
+# Logs & temporary files
+*.log
+*.tmp

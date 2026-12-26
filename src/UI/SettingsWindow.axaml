@@ -1,0 +1,240 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:OfflineAnswer"
+        x:Class="OfflineAnswer.SettingsWindow"
+        Title="离线答题 · 设置"
+        Width="660" Height="440"
+        CanResize="False"
+        SystemDecorations="None"
+        Background="Transparent">
+  <Grid ColumnDefinitions="156,*" RowDefinitions="Auto,*,Auto">
+    <!-- Translucent sidebar -->
+    <Border Grid.RowSpan="3" CornerRadius="12,0,0,12" Background="{DynamicResource OAGlassTint}" />
+    <!-- Solid content canvas -->
+    <Border Grid.Column="1" Grid.RowSpan="3" CornerRadius="0,12,12,0" Background="{DynamicResource OACanvas}" />
+    <Border x:Name="SidebarRule" Grid.Column="1" Grid.RowSpan="3" Width="1" HorizontalAlignment="Left" Background="{DynamicResource OARule}" Opacity="0.55" />
+    <Border Grid.ColumnSpan="2" Margin="12,0" Height="1" VerticalAlignment="Top" Background="{DynamicResource OATopSheen}" IsHitTestVisible="False" ZIndex="6" />
+
+    <!-- Left sidebar nav with spring-sliding active pill -->
+    <Grid Grid.RowSpan="3" Margin="10,24,10,16">
+      <Grid x:Name="NavHost" VerticalAlignment="Top">
+        <Border x:Name="NavPill" Height="32" CornerRadius="8"
+                VerticalAlignment="Top" HorizontalAlignment="Stretch"
+                Background="{DynamicResource OAAccent}" IsHitTestVisible="False" />
+        <StackPanel Spacing="2">
+          <Button x:Name="GeneralNav" Classes="NavItem" Height="32"
+                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="12,0"
+                  CornerRadius="8" AutomationProperties.Name="常规" Click="OnNavClick">
+            <TextBlock x:Name="GeneralNavText" Text="常规" FontSize="14" FontWeight="Normal" VerticalAlignment="Center" />
+          </Button>
+          <Button x:Name="KeysNav" Classes="NavItem" Height="32"
+                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="12,0"
+                  CornerRadius="8" AutomationProperties.Name="快捷键" Click="OnNavClick">
+            <TextBlock x:Name="KeysNavText" Text="快捷键" FontSize="14" FontWeight="Normal" VerticalAlignment="Center" />
+          </Button>
+          <Button x:Name="ModelNav" Classes="NavItem" Height="32"
+                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="12,0"
+                  CornerRadius="8" AutomationProperties.Name="本机模型" Click="OnNavClick">
+            <TextBlock x:Name="ModelNavText" Text="本机模型" FontSize="14" FontWeight="Normal" VerticalAlignment="Center" />
+          </Button>
+          <Button x:Name="OnlineNav" Classes="NavItem" Height="32"
+                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="12,0"
+                  CornerRadius="8" AutomationProperties.Name="在线服务" Click="OnNavClick">
+            <TextBlock x:Name="OnlineNavText" Text="在线服务" FontSize="14" FontWeight="Normal" VerticalAlignment="Center" />
+          </Button>
+        </StackPanel>
+      </Grid>
+    </Grid>
+
+    <!-- Window drag grip spanning top -->
+    <Grid x:Name="TitleGrip" Grid.ColumnSpan="2" ColumnDefinitions="156,*">
+      <Border Height="24" VerticalAlignment="Top" Background="Transparent" />
+      <Border Grid.Column="1" Background="Transparent" />
+    </Grid>
+
+    <!-- Close icon button (vector 12x12 X) -->
+    <Button x:Name="CloseBtn" Grid.Column="1" Classes="IconBtn"
+            HorizontalAlignment="Right" VerticalAlignment="Top"
+            Margin="0,16,20,0"
+            AutomationProperties.Name="关闭设置窗口" Click="OnCancel" ZIndex="5" />
+
+    <!-- Page title -->
+    <TextBlock Grid.Column="1" x:Name="PageTitle" FontSize="20" FontWeight="SemiBold"
+               Margin="24,18,24,16" IsHitTestVisible="False" />
+
+    <!-- Page container -->
+    <ScrollViewer Grid.Column="1" Grid.Row="1" x:Name="PageScroll"
+                  HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+      <Grid x:Name="PageStage" Margin="24,0,24,14">
+        <!-- General -->
+        <StackPanel x:Name="GeneralPage" Spacing="14">
+          <Border Classes="GroupBox">
+            <Grid Margin="16,0" MinHeight="44" ColumnDefinitions="*,Auto" ColumnSpacing="12">
+              <TextBlock Classes="Body" Text="答题模式" VerticalAlignment="Center" />
+              <Button Grid.Column="1" x:Name="ModePicker" Classes="TriggerPill" MaxWidth="220"
+                      AutomationProperties.Name="选择答题模式" VerticalAlignment="Center"
+                      Click="OnModePickerClick" />
+            </Grid>
+          </Border>
+          <Border Classes="GroupBox">
+            <StackPanel>
+              <Grid Margin="16,0" MinHeight="44" ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                <TextBlock Classes="Body" Text="离线资料检索" VerticalAlignment="Center" />
+                <local:AppleSwitch Grid.Column="1" x:Name="Retrieval"
+                                   AutomationProperties.Name="离线资料检索" VerticalAlignment="Center" />
+              </Grid>
+              <Border Classes="Sep" />
+              <Grid Margin="16,0" MinHeight="44" ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                <TextBlock Classes="Body" Text="答题指示灯" VerticalAlignment="Center" />
+                <local:AppleSwitch Grid.Column="1" x:Name="Indicator"
+                                   AutomationProperties.Name="答题指示灯" VerticalAlignment="Center" />
+              </Grid>
+            </StackPanel>
+          </Border>
+        </StackPanel>
+
+        <!-- Keys -->
+        <StackPanel x:Name="KeysPage" IsVisible="False">
+          <Border Classes="GroupBox">
+            <StackPanel>
+              <Grid Margin="16,0" MinHeight="44" ColumnDefinitions="*,Auto" RowDefinitions="*,Auto" ColumnSpacing="12">
+                <TextBlock Classes="Body" Text="答题" VerticalAlignment="Center" />
+                <local:SpringButton Grid.Column="1" x:Name="AnswerKey" Classes="KeyCap" VerticalAlignment="Center"
+                                    AutomationProperties.Name="答题快捷键" Click="OnRecord" />
+                <TextBlock x:Name="AnswerKeyError" Grid.Row="1" Grid.ColumnSpan="2" Classes="Detail"
+                           Foreground="{DynamicResource OAError}" IsVisible="False" Margin="0,0,0,8" />
+              </Grid>
+              <Border Classes="Sep" />
+              <Grid Margin="16,0" MinHeight="44" ColumnDefinitions="*,Auto" RowDefinitions="*,Auto" ColumnSpacing="12">
+                <TextBlock Classes="Body" Text="截图" VerticalAlignment="Center" />
+                <local:SpringButton Grid.Column="1" x:Name="ScreenshotKey" Classes="KeyCap" VerticalAlignment="Center"
+                                    AutomationProperties.Name="截图快捷键" Click="OnRecord" />
+                <TextBlock x:Name="ScreenshotKeyError" Grid.Row="1" Grid.ColumnSpan="2" Classes="Detail"
+                           Foreground="{DynamicResource OAError}" IsVisible="False" Margin="0,0,0,8" />
+              </Grid>
+              <Border Classes="Sep" />
+              <Grid Margin="16,0" MinHeight="44" ColumnDefinitions="*,Auto" RowDefinitions="*,Auto" ColumnSpacing="12">
+                <TextBlock Classes="Body" Text="重新启动" VerticalAlignment="Center" />
+                <local:SpringButton Grid.Column="1" x:Name="RestartKey" Classes="KeyCap" VerticalAlignment="Center"
+                                    AutomationProperties.Name="重新启动快捷键" Click="OnRecord" />
+                <TextBlock x:Name="RestartKeyError" Grid.Row="1" Grid.ColumnSpan="2" Classes="Detail"
+                           Foreground="{DynamicResource OAError}" IsVisible="False" Margin="0,0,0,8" />
+              </Grid>
+              <Border Classes="Sep" />
+              <Grid Margin="16,0" MinHeight="44" ColumnDefinitions="*,Auto" RowDefinitions="*,Auto" ColumnSpacing="12">
+                <TextBlock Classes="Body" Text="退出" VerticalAlignment="Center" />
+                <local:SpringButton Grid.Column="1" x:Name="ExitKey" Classes="KeyCap" VerticalAlignment="Center"
+                                    AutomationProperties.Name="退出快捷键" Click="OnRecord" />
+                <TextBlock x:Name="ExitKeyError" Grid.Row="1" Grid.ColumnSpan="2" Classes="Detail"
+                           Foreground="{DynamicResource OAError}" IsVisible="False" Margin="0,0,0,8" />
+              </Grid>
+            </StackPanel>
+          </Border>
+        </StackPanel>
+
+        <!-- Local Model -->
+        <StackPanel x:Name="ModelPage" IsVisible="False" Spacing="14">
+          <Border Classes="GroupBox">
+            <StackPanel x:Name="ModelRows" />
+          </Border>
+          <Border Classes="GroupBox">
+            <StackPanel>
+              <Grid Margin="16,0" MinHeight="44" ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                <TextBlock Classes="Body" Text="加速" VerticalAlignment="Center" />
+                <local:AppleSegmentedControl Grid.Column="1" x:Name="GpuSegment" Width="168" VerticalAlignment="Center" />
+              </Grid>
+              <Border Classes="Sep" />
+              <Grid Margin="16,0" MinHeight="44" ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                <TextBlock Classes="Body" Text="CPU 线程" VerticalAlignment="Center" />
+                <local:AppleSegmentedControl Grid.Column="1" x:Name="ThreadModeSegment" Width="168" VerticalAlignment="Center" />
+              </Grid>
+              <Border Classes="Sep" x:Name="ThreadCountSep" IsVisible="False" />
+              <Grid x:Name="ThreadCountRow" Margin="16,0" MinHeight="44" ColumnDefinitions="*,Auto"
+                    ColumnSpacing="12" IsVisible="False">
+                <TextBlock Classes="Body" Text="线程数" VerticalAlignment="Center" />
+                <Border Grid.Column="1" CornerRadius="7" Background="{DynamicResource OAKeyFill}" Height="28" VerticalAlignment="Center">
+                  <StackPanel Orientation="Horizontal">
+                    <Button x:Name="Decrease" Classes="IconBtn" Content="−" Width="28" Height="28"
+                            AutomationProperties.Name="减少线程数" Click="OnDecreaseThread" />
+                    <TextBlock x:Name="ThreadValue" Width="36" Classes="Body" VerticalAlignment="Center" TextAlignment="Center" />
+                    <Button x:Name="Increase" Classes="IconBtn" Content="+" Width="28" Height="28"
+                            AutomationProperties.Name="增加线程数" Click="OnIncreaseThread" />
+                  </StackPanel>
+                </Border>
+              </Grid>
+            </StackPanel>
+          </Border>
+          <TextBlock x:Name="HardwareSummaryText" Classes="Detail" Margin="16,-6,0,0" />
+        </StackPanel>
+
+        <!-- Online Service (matches online.png: endpoint/model/key/verify first, switches second) -->
+        <StackPanel x:Name="OnlinePage" IsVisible="False" Spacing="14">
+          <Border Classes="GroupBox">
+            <StackPanel>
+              <Grid Margin="16,7" ColumnDefinitions="82,*" RowDefinitions="Auto,Auto" ColumnSpacing="12">
+                <TextBlock Classes="Body" Text="接口地址" VerticalAlignment="Center" />
+                <TextBox Grid.Column="1" x:Name="OnlineBaseUrlBox" AutomationProperties.Name="在线接口地址"
+                         Watermark="https://api.deepseek.com" />
+                <TextBlock x:Name="UrlErrorText" Grid.Row="1" Grid.Column="1" Classes="Detail"
+                           Foreground="{DynamicResource OAError}" Margin="2,4,0,0" IsVisible="False" />
+              </Grid>
+              <Border Classes="Sep" x:Name="LoopbackSep" IsVisible="False" />
+              <Grid x:Name="LoopbackRow" Margin="16,0" MinHeight="44" ColumnDefinitions="*,Auto"
+                    ColumnSpacing="12" IsVisible="False">
+                <TextBlock Classes="Body" Text="允许本机回环使用 HTTP" VerticalAlignment="Center" />
+                <local:AppleSwitch Grid.Column="1" x:Name="AllowLocalHttpSwitch"
+                                   AutomationProperties.Name="允许本机回环使用 HTTP" VerticalAlignment="Center" />
+              </Grid>
+              <Border Classes="Sep" />
+              <Grid Margin="16,7" ColumnDefinitions="82,*" ColumnSpacing="12">
+                <TextBlock Classes="Body" Text="模型名称" VerticalAlignment="Center" />
+                <TextBox Grid.Column="1" x:Name="OnlineModelBox" AutomationProperties.Name="在线模型名称"
+                         Watermark="deepseek-flash" />
+              </Grid>
+              <Border Classes="Sep" />
+              <Grid Margin="16,7" ColumnDefinitions="82,*" ColumnSpacing="12">
+                <TextBlock Classes="Body" Text="API Key" VerticalAlignment="Center" />
+                <TextBox Grid.Column="1" x:Name="Secret" AutomationProperties.Name="API Key"
+                         PasswordChar="•" MaxLength="1280" />
+              </Grid>
+              <Border Classes="Sep" />
+              <Grid Margin="16,7" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                  <Ellipse x:Name="ConnectionDot" Width="6" Height="6" VerticalAlignment="Center" />
+                  <TextBlock x:Name="Connection" Classes="Detail" VerticalAlignment="Center" />
+                </StackPanel>
+                <local:SpringButton x:Name="Verify" Grid.Column="1" Classes="Secondary" Height="30" Padding="14,0"
+                                    Content="验证连接" AutomationProperties.Name="验证连接" Click="OnVerify" />
+              </Grid>
+            </StackPanel>
+          </Border>
+
+          <Border Classes="GroupBox">
+            <StackPanel>
+              <Grid Margin="16,0" MinHeight="44" ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                <TextBlock Classes="Body" Text="启用在线答题" VerticalAlignment="Center" />
+                <local:AppleSwitch Grid.Column="1" x:Name="OnlineEnabledSwitch"
+                                   AutomationProperties.Name="启用在线答题" VerticalAlignment="Center" />
+              </Grid>
+              <Border Classes="Sep" />
+              <Grid Margin="16,0" MinHeight="44" ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                <TextBlock Classes="Body" Text="允许向此服务发送截图" VerticalAlignment="Center" />
+                <local:AppleSwitch Grid.Column="1" x:Name="OnlineVisionSwitch"
+                                   AutomationProperties.Name="允许向此服务发送截图" VerticalAlignment="Center" />
+              </Grid>
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </Grid>
+    </ScrollViewer>
+
+    <!-- Single footer action bar -->
+    <Grid Grid.Column="1" Grid.Row="2" Margin="24,10,24,18" ColumnDefinitions="*,Auto" ColumnSpacing="12">
+      <TextBlock x:Name="Feedback" Classes="Detail" VerticalAlignment="Center" IsVisible="False" />
+      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+        <local:SpringButton Classes="Secondary" Content="取消" AutomationProperties.Name="取消" Click="OnCancel" />
+        <local:SpringButton x:Name="Save" Classes="Primary" Content="保存" AutomationProperties.Name="保存设置" Click="OnSave" />
+      </StackPanel>
+    </Grid>
+  </Grid>
+</Window>

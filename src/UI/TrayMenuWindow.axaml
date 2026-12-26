@@ -1,0 +1,60 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="OfflineAnswer.TrayMenuWindow"
+        Width="240"
+        Height="222"
+        CanResize="False"
+        ShowInTaskbar="False"
+        Topmost="True"
+        SystemDecorations="Full"
+        ExtendClientAreaToDecorationsHint="True"
+        ExtendClientAreaChromeHints="NoChrome"
+        ExtendClientAreaTitleBarHeightHint="-1"
+        Background="Transparent">
+  <Grid x:Name="ContentHost" Background="{DynamicResource OAGlassTint}">
+    <!-- Grazing top sheen hairline -->
+    <Border Height="1" VerticalAlignment="Top" Background="{DynamicResource OATopSheen}" IsHitTestVisible="False" />
+
+    <!-- Main menu: strictly locked 240x222 bounds (6 padding + 28 status + 11 rule + 3*32 + 11 rule + 2*32 + 6 padding = 222) -->
+    <StackPanel x:Name="MainPanel" Margin="6" Spacing="0">
+      <Grid Height="28" Margin="10,0" ColumnDefinitions="Auto,*" ColumnSpacing="7">
+        <Ellipse x:Name="Dot" Width="6" Height="6" VerticalAlignment="Center" />
+        <TextBlock Grid.Column="1" x:Name="Status" FontSize="12" FontWeight="SemiBold"
+                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+      </Grid>
+
+      <Border Classes="MenuRule" />
+
+      <Button x:Name="ShowAnswer" Classes="MenuRow" AutomationProperties.Name="查看回答" Click="OpenAnswer">
+        <TextBlock Text="查看回答" FontSize="14" VerticalAlignment="Center" />
+      </Button>
+
+      <Button x:Name="Models" Classes="MenuRow" AutomationProperties.Name="答题模式" Click="OpenModelsClick">
+        <Grid ColumnDefinitions="Auto,*">
+          <TextBlock Text="答题模式" FontSize="14" VerticalAlignment="Center" />
+          <TextBlock Grid.Column="1" x:Name="ModeValue" FontSize="12"
+                     Foreground="{DynamicResource OAMuted}"
+                     HorizontalAlignment="Right" VerticalAlignment="Center"
+                     TextTrimming="CharacterEllipsis" Margin="8,0,0,0" />
+        </Grid>
+      </Button>
+
+      <Button x:Name="Settings" Classes="MenuRow" AutomationProperties.Name="设置" Click="OpenSettings">
+        <TextBlock Text="设置" FontSize="14" VerticalAlignment="Center" />
+      </Button>
+
+      <Border Classes="MenuRule" />
+
+      <Button x:Name="Restart" Classes="MenuRow" AutomationProperties.Name="重新启动" Click="OnRestart">
+        <TextBlock Text="重新启动" FontSize="14" VerticalAlignment="Center" />
+      </Button>
+
+      <Button x:Name="Quit" Classes="MenuRow" AutomationProperties.Name="退出" Click="OnExit">
+        <TextBlock Text="退出" FontSize="14" VerticalAlignment="Center" />
+      </Button>
+    </StackPanel>
+
+    <!-- Locked same-frame fallback (only when neither right nor left side fits in work area) -->
+    <ContentControl x:Name="InsideModelsHost" IsVisible="False" />
+  </Grid>
+</Window>

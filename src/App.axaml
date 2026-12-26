@@ -1,0 +1,568 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="OfflineAnswer.App"
+             RequestedThemeVariant="Default">
+  <Application.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Default">
+          <SolidColorBrush x:Key="OACanvas" Color="#F5F5F7" />
+          <SolidColorBrush x:Key="OAGroup" Color="#FFFFFF" />
+          <SolidColorBrush x:Key="OAGlassTint" Color="#BFF7F8FC" />
+          <SolidColorBrush x:Key="OAInk" Color="#1D1D1F" />
+          <SolidColorBrush x:Key="OAMuted" Color="#595E69" />
+          <SolidColorBrush x:Key="OARule" Color="#1D1D2639" />
+          <SolidColorBrush x:Key="OACardBorder" Color="#1D1D2639" />
+          <SolidColorBrush x:Key="OAInputBorder" Color="#1D1D2639" />
+          <SolidColorBrush x:Key="OAAccent" Color="#0068D2" />
+          <SolidColorBrush x:Key="OAAccentHover" Color="#005BB8" />
+          <SolidColorBrush x:Key="OAOnAccent" Color="#FFFFFF" />
+          <SolidColorBrush x:Key="OAAccentText" Color="#0068CF" />
+          <SolidColorBrush x:Key="OAPositive" Color="#167052" />
+          <SolidColorBrush x:Key="OAWarning" Color="#A14A00" />
+          <SolidColorBrush x:Key="OAError" Color="#C82820" />
+          <SolidColorBrush x:Key="OAKeyFill" Color="#11213350" />
+          <SolidColorBrush x:Key="OAKeyHover" Color="#1C213350" />
+          <SolidColorBrush x:Key="OAHover" Color="#11213350" />
+          <SolidColorBrush x:Key="OAPressed" Color="#1C213350" />
+          <SolidColorBrush x:Key="OACodeBg" Color="#11213350" />
+          <SolidColorBrush x:Key="OASelection" Color="#380068CF" />
+          <SolidColorBrush x:Key="OAScrollThumbIdle" Color="#261D2639" />
+          <SolidColorBrush x:Key="OAScrollThumbActive" Color="#661D2639" />
+          <LinearGradientBrush x:Key="OATopSheen" StartPoint="0%,0%" EndPoint="100%,0%">
+            <GradientStop Offset="0" Color="#00FFFFFF" />
+            <GradientStop Offset="0.5" Color="#DAFFFFFF" />
+            <GradientStop Offset="1" Color="#00FFFFFF" />
+          </LinearGradientBrush>
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="Dark">
+          <SolidColorBrush x:Key="OACanvas" Color="#202126" />
+          <SolidColorBrush x:Key="OAGroup" Color="#2C2E34" />
+          <SolidColorBrush x:Key="OAGlassTint" Color="#CC24262D" />
+          <SolidColorBrush x:Key="OAInk" Color="#F5F5F7" />
+          <SolidColorBrush x:Key="OAMuted" Color="#C1C6CF" />
+          <SolidColorBrush x:Key="OARule" Color="#24F6F8FF" />
+          <SolidColorBrush x:Key="OACardBorder" Color="#24F6F8FF" />
+          <SolidColorBrush x:Key="OAInputBorder" Color="#24F6F8FF" />
+          <SolidColorBrush x:Key="OAAccent" Color="#0068D2" />
+          <SolidColorBrush x:Key="OAAccentHover" Color="#1977D8" />
+          <SolidColorBrush x:Key="OAOnAccent" Color="#FFFFFF" />
+          <SolidColorBrush x:Key="OAAccentText" Color="#86BCFF" />
+          <SolidColorBrush x:Key="OAPositive" Color="#60D6A2" />
+          <SolidColorBrush x:Key="OAWarning" Color="#FFB46C" />
+          <SolidColorBrush x:Key="OAError" Color="#FF837A" />
+          <SolidColorBrush x:Key="OAKeyFill" Color="#1AECF2FF" />
+          <SolidColorBrush x:Key="OAKeyHover" Color="#29ECF2FF" />
+          <SolidColorBrush x:Key="OAHover" Color="#1AECF2FF" />
+          <SolidColorBrush x:Key="OAPressed" Color="#29ECF2FF" />
+          <SolidColorBrush x:Key="OACodeBg" Color="#1AECF2FF" />
+          <SolidColorBrush x:Key="OASelection" Color="#4D86BCFF" />
+          <SolidColorBrush x:Key="OAScrollThumbIdle" Color="#29F6F8FF" />
+          <SolidColorBrush x:Key="OAScrollThumbActive" Color="#6BF6F8FF" />
+          <LinearGradientBrush x:Key="OATopSheen" StartPoint="0%,0%" EndPoint="100%,0%">
+            <GradientStop Offset="0" Color="#00FFFFFF" />
+            <GradientStop Offset="0.5" Color="#23FFFFFF" />
+            <GradientStop Offset="1" Color="#00FFFFFF" />
+          </LinearGradientBrush>
+        </ResourceDictionary>
+      </ResourceDictionary.ThemeDictionaries>
+
+      <FontFamily x:Key="OAFont">Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI</FontFamily>
+      <FontFamily x:Key="OAMono">Cascadia Mono, Consolas</FontFamily>
+    </ResourceDictionary>
+  </Application.Resources>
+
+  <Application.Styles>
+    <FluentTheme />
+
+    <Style Selector="Window">
+      <Setter Property="UseLayoutRounding" Value="True" />
+      <Setter Property="TextElement.FontFamily" Value="{StaticResource OAFont}" />
+    </Style>
+
+    <Style Selector="TextBlock">
+      <Setter Property="FontFamily" Value="{StaticResource OAFont}" />
+      <Setter Property="Foreground" Value="{DynamicResource OAInk}" />
+    </Style>
+
+    <Style Selector="TextBlock.Body">
+      <Setter Property="FontSize" Value="14" />
+      <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+
+    <Style Selector="TextBlock.Detail">
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="Foreground" Value="{DynamicResource OAMuted}" />
+      <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+
+    <Style Selector="Border.GroupBox">
+      <Setter Property="Background" Value="{DynamicResource OAGroup}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource OACardBorder}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="10" />
+      <Setter Property="ClipToBounds" Value="True" />
+    </Style>
+
+    <Style Selector="Border.Sep">
+      <Setter Property="Height" Value="1" />
+      <Setter Property="Margin" Value="16,0,0,0" />
+      <Setter Property="Background" Value="{DynamicResource OARule}" />
+    </Style>
+
+    <Style Selector="Border.MenuRule">
+      <Setter Property="Height" Value="1" />
+      <Setter Property="Margin" Value="10,5" />
+      <Setter Property="Background" Value="{DynamicResource OARule}" />
+    </Style>
+
+    <Style Selector="Button.Primary">
+      <Setter Property="FocusAdorner" Value="{x:Null}" />
+      <Setter Property="FontFamily" Value="{StaticResource OAFont}" />
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="FontWeight" Value="Medium" />
+      <Setter Property="Height" Value="32" />
+      <Setter Property="Padding" Value="14,0" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Background" Value="{DynamicResource OAAccent}" />
+      <Setter Property="Foreground" Value="{DynamicResource OAOnAccent}" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.Primary:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource OAAccentHover}" />
+      <Setter Property="TextElement.Foreground" Value="{DynamicResource OAOnAccent}" />
+    </Style>
+    <Style Selector="Button.Primary:pressed /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource OAAccentHover}" />
+      <Setter Property="TextElement.Foreground" Value="{DynamicResource OAOnAccent}" />
+    </Style>
+    <Style Selector="Button.Primary:focus-visible">
+      <Setter Property="BorderThickness" Value="2" />
+      <Setter Property="BorderBrush" Value="{DynamicResource OAAccentText}" />
+    </Style>
+    <Style Selector="Button.Primary:disabled">
+      <Setter Property="Opacity" Value="0.4" />
+    </Style>
+
+    <Style Selector="Button.Secondary">
+      <Setter Property="FocusAdorner" Value="{x:Null}" />
+      <Setter Property="FontFamily" Value="{StaticResource OAFont}" />
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="FontWeight" Value="Medium" />
+      <Setter Property="Height" Value="32" />
+      <Setter Property="Padding" Value="14,0" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Background" Value="{DynamicResource OAGroup}" />
+      <Setter Property="Foreground" Value="{DynamicResource OAInk}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource OAInputBorder}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.Secondary:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource OAHover}" />
+    </Style>
+    <Style Selector="Button.Secondary:pressed /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource OAPressed}" />
+    </Style>
+    <Style Selector="Button.Secondary:focus-visible">
+      <Setter Property="BorderThickness" Value="2" />
+      <Setter Property="BorderBrush" Value="{DynamicResource OAAccentText}" />
+    </Style>
+    <Style Selector="Button.Secondary:disabled">
+      <Setter Property="Opacity" Value="0.4" />
+    </Style>
+
+    <Style Selector="Button.Ghost">
+      <Setter Property="FocusAdorner" Value="{x:Null}" />
+      <Setter Property="FontFamily" Value="{StaticResource OAFont}" />
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="FontWeight" Value="Medium" />
+      <Setter Property="Height" Value="28" />
+      <Setter Property="Padding" Value="8,0" />
+      <Setter Property="CornerRadius" Value="6" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="{DynamicResource OAAccentText}" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.Ghost:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource OAHover}" />
+    </Style>
+    <Style Selector="Button.Ghost:pressed /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource OAPressed}" />
+    </Style>
+    <Style Selector="Button.Ghost:focus-visible">
+      <Setter Property="BorderThickness" Value="2" />
+      <Setter Property="BorderBrush" Value="{DynamicResource OAAccentText}" />
+    </Style>
+    <Style Selector="Button.Ghost:disabled">
+      <Setter Property="Opacity" Value="0.38" />
+    </Style>
+
+    <Style Selector="Button.KeyCap">
+      <Setter Property="FocusAdorner" Value="{x:Null}" />
+      <Setter Property="FontFamily" Value="{StaticResource OAFont}" />
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="FontWeight" Value="Medium" />
+      <Setter Property="Height" Value="26" />
+      <Setter Property="Padding" Value="9,0" />
+      <Setter Property="CornerRadius" Value="6" />
+      <Setter Property="Background" Value="{DynamicResource OAKeyFill}" />
+      <Setter Property="Foreground" Value="{DynamicResource OAInk}" />
+      <Setter Property="BorderThickness" Value="1.5" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.KeyCap:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource OAKeyHover}" />
+    </Style>
+    <Style Selector="Button.KeyCap:focus-visible">
+      <Setter Property="BorderBrush" Value="{DynamicResource OAAccentText}" />
+    </Style>
+
+    <Style Selector="TextBox">
+      <Setter Property="FontFamily" Value="{StaticResource OAFont}" />
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="Height" Value="30" />
+      <Setter Property="MinHeight" Value="30" />
+      <Setter Property="CornerRadius" Value="7" />
+      <Setter Property="Padding" Value="9,5" />
+      <Setter Property="Background" Value="{DynamicResource OACanvas}" />
+      <Setter Property="Foreground" Value="{DynamicResource OAInk}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource OARule}" />
+      <Setter Property="BorderThickness" Value="1" />
+    </Style>
+    <Style Selector="TextBox:focus /template/ Border#PART_BorderElement">
+      <Setter Property="BorderBrush" Value="{DynamicResource OAAccentText}" />
+      <Setter Property="BorderThickness" Value="2" />
+      <Setter Property="Background" Value="{DynamicResource OAGroup}" />
+    </Style>
+
+    <!-- P0-B fix: bind Border Background to TemplateBinding Background, neutral hover on inactive items -->
+    <Style Selector="Button.NavItem">
+      <Setter Property="FocusAdorner" Value="{x:Null}" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Grid>
+            <Border x:Name="PART_Bg"
+                    Background="{TemplateBinding Background}"
+                    CornerRadius="{TemplateBinding CornerRadius}" />
+            <ContentPresenter Content="{TemplateBinding Content}"
+                              Margin="{TemplateBinding Padding}"
+                              HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+            <Border x:Name="PART_FocusRing"
+                    IsHitTestVisible="False"
+                    CornerRadius="{TemplateBinding CornerRadius}"
+                    BorderThickness="2"
+                    BorderBrush="{DynamicResource OAAccentText}"
+                    Opacity="0" />
+          </Grid>
+        </ControlTemplate>
+      </Setter>
+    </Style>
+    <Style Selector="Button.NavItem:not(.active):pointerover /template/ Border#PART_Bg">
+      <Setter Property="Background" Value="{DynamicResource OAHover}" />
+    </Style>
+    <Style Selector="Button.NavItem:not(.active):pressed /template/ Border#PART_Bg">
+      <Setter Property="Background" Value="{DynamicResource OAPressed}" />
+    </Style>
+    <Style Selector="Button.NavItem:focus-visible /template/ Border#PART_FocusRing">
+      <Setter Property="Opacity" Value="1" />
+    </Style>
+
+    <!-- Unified row for Tray main menu, side submenu, and dropdown choices -->
+    <Style Selector="Button.MenuRow">
+      <Setter Property="FocusAdorner" Value="{x:Null}" />
+      <Setter Property="FontFamily" Value="{StaticResource OAFont}" />
+      <Setter Property="FontSize" Value="14" />
+      <Setter Property="Height" Value="32" />
+      <Setter Property="MinHeight" Value="32" />
+      <Setter Property="Padding" Value="10,0" />
+      <Setter Property="CornerRadius" Value="6" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="{DynamicResource OAInk}" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Grid>
+            <Border x:Name="PART_Bg"
+                    Background="{TemplateBinding Background}"
+                    CornerRadius="{TemplateBinding CornerRadius}" />
+            <ContentPresenter Content="{TemplateBinding Content}"
+                              Margin="{TemplateBinding Padding}"
+                              HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+            <Border x:Name="PART_FocusRing"
+                    IsHitTestVisible="False"
+                    CornerRadius="{TemplateBinding CornerRadius}"
+                    BorderThickness="2"
+                    BorderBrush="{DynamicResource OAAccentText}"
+                    Opacity="0" />
+          </Grid>
+        </ControlTemplate>
+      </Setter>
+    </Style>
+    <Style Selector="Button.MenuRow:pointerover /template/ Border#PART_Bg">
+      <Setter Property="Background" Value="{DynamicResource OAHover}" />
+    </Style>
+    <Style Selector="Button.MenuRow.expanded /template/ Border#PART_Bg">
+      <Setter Property="Background" Value="{DynamicResource OAHover}" />
+    </Style>
+    <Style Selector="Button.MenuRow:pressed /template/ Border#PART_Bg">
+      <Setter Property="Background" Value="{DynamicResource OAPressed}" />
+    </Style>
+    <Style Selector="Button.MenuRow:focus-visible /template/ Border#PART_FocusRing">
+      <Setter Property="Opacity" Value="1" />
+    </Style>
+    <Style Selector="Button.MenuRow:disabled">
+      <Setter Property="Opacity" Value="0.4" />
+    </Style>
+    <Style Selector="Button.MenuRow:disabled /template/ Border#PART_Bg">
+      <Setter Property="Background" Value="Transparent" />
+    </Style>
+
+    <!-- Dropdown trigger pill (.trigger.down) -->
+    <Style Selector="Button.TriggerPill">
+      <Setter Property="FocusAdorner" Value="{x:Null}" />
+      <Setter Property="FontFamily" Value="{StaticResource OAFont}" />
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="Height" Value="28" />
+      <Setter Property="MinHeight" Value="28" />
+      <Setter Property="Padding" Value="10,0" />
+      <Setter Property="CornerRadius" Value="7" />
+      <Setter Property="Background" Value="{DynamicResource OAHover}" />
+      <Setter Property="Foreground" Value="{DynamicResource OAInk}" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Grid>
+            <Border x:Name="PART_Bg"
+                    Background="{TemplateBinding Background}"
+                    CornerRadius="{TemplateBinding CornerRadius}" />
+            <ContentPresenter Content="{TemplateBinding Content}"
+                              Margin="{TemplateBinding Padding}"
+                              HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+            <Border x:Name="PART_FocusRing"
+                    IsHitTestVisible="False"
+                    CornerRadius="{TemplateBinding CornerRadius}"
+                    BorderThickness="2"
+                    BorderBrush="{DynamicResource OAAccentText}"
+                    Opacity="0" />
+          </Grid>
+        </ControlTemplate>
+      </Setter>
+    </Style>
+    <Style Selector="Button.TriggerPill:pointerover /template/ Border#PART_Bg">
+      <Setter Property="Background" Value="{DynamicResource OAPressed}" />
+    </Style>
+    <Style Selector="Button.TriggerPill.expanded /template/ Border#PART_Bg">
+      <Setter Property="Background" Value="{DynamicResource OAPressed}" />
+    </Style>
+    <Style Selector="Button.TriggerPill:pressed /template/ Border#PART_Bg">
+      <Setter Property="Background" Value="{DynamicResource OAPressed}" />
+    </Style>
+    <Style Selector="Button.TriggerPill:focus-visible /template/ Border#PART_FocusRing">
+      <Setter Property="Opacity" Value="1" />
+    </Style>
+    <Style Selector="Button.TriggerPill:disabled">
+      <Setter Property="Opacity" Value="0.4" />
+    </Style>
+
+    <!-- 28x28 vector icon button (pager arrows, more menu, close) -->
+    <Style Selector="Button.IconBtn">
+      <Setter Property="FocusAdorner" Value="{x:Null}" />
+      <Setter Property="Width" Value="28" />
+      <Setter Property="Height" Value="28" />
+      <Setter Property="MinWidth" Value="28" />
+      <Setter Property="MinHeight" Value="28" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="CornerRadius" Value="7" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="{DynamicResource OAInk}" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Grid>
+            <Border x:Name="PART_Bg"
+                    Background="{TemplateBinding Background}"
+                    CornerRadius="{TemplateBinding CornerRadius}" />
+            <ContentPresenter Content="{TemplateBinding Content}"
+                              Margin="{TemplateBinding Padding}"
+                              HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+            <Border x:Name="PART_FocusRing"
+                    IsHitTestVisible="False"
+                    CornerRadius="{TemplateBinding CornerRadius}"
+                    BorderThickness="2"
+                    BorderBrush="{DynamicResource OAAccentText}"
+                    Opacity="0" />
+          </Grid>
+        </ControlTemplate>
+      </Setter>
+    </Style>
+    <Style Selector="Button.IconBtn:pointerover /template/ Border#PART_Bg">
+      <Setter Property="Background" Value="{DynamicResource OAHover}" />
+    </Style>
+    <Style Selector="Button.IconBtn:pressed /template/ Border#PART_Bg">
+      <Setter Property="Background" Value="{DynamicResource OAPressed}" />
+    </Style>
+    <Style Selector="Button.IconBtn:focus-visible /template/ Border#PART_FocusRing">
+      <Setter Property="Opacity" Value="1" />
+    </Style>
+    <Style Selector="Button.IconBtn:disabled">
+      <Setter Property="Opacity" Value="0.38" />
+    </Style>
+
+    <Style Selector="RadioButton.SegmentItem">
+      <Setter Property="FocusAdorner" Value="{x:Null}" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="FontFamily" Value="{StaticResource OAFont}" />
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="FontWeight" Value="Medium" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="VerticalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Border Background="Transparent" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
+                  CornerRadius="6" Padding="4,0">
+            <ContentPresenter Content="{TemplateBinding Content}"
+                              HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+          </Border>
+        </ControlTemplate>
+      </Setter>
+    </Style>
+    <Style Selector="RadioButton.SegmentItem:focus-visible">
+      <Setter Property="BorderThickness" Value="2" />
+      <Setter Property="BorderBrush" Value="{DynamicResource OAAccentText}" />
+    </Style>
+
+    <Style Selector="ScrollBar">
+      <Setter Property="AllowAutoHide" Value="True" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="0" />
+    </Style>
+    <Style Selector="ScrollBar:vertical">
+      <Setter Property="Width" Value="6" />
+      <Setter Property="MinWidth" Value="6" />
+      <Setter Property="HorizontalAlignment" Value="Right" />
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Border Background="Transparent" Padding="0,2,1,2">
+            <Track Name="PART_Track"
+                   IsDirectionReversed="True"
+                   Orientation="Vertical"
+                   Minimum="{TemplateBinding Minimum}"
+                   Maximum="{TemplateBinding Maximum}"
+                   Value="{TemplateBinding Value, Mode=TwoWay}"
+                   ViewportSize="{TemplateBinding ViewportSize}"
+                   DeferThumbDrag="{TemplateBinding ScrollViewer.IsDeferredScrollingEnabled}">
+              <Track.Thumb>
+                <Thumb x:Name="PART_Thumb"
+                       Width="3"
+                       MinHeight="20"
+                       HorizontalAlignment="Right"
+                       Background="{DynamicResource OAScrollThumbIdle}"
+                       CornerRadius="1.5">
+                  <Thumb.Template>
+                    <ControlTemplate>
+                      <Border Background="{TemplateBinding Background}"
+                              CornerRadius="{TemplateBinding CornerRadius}" />
+                    </ControlTemplate>
+                  </Thumb.Template>
+                </Thumb>
+              </Track.Thumb>
+            </Track>
+          </Border>
+        </ControlTemplate>
+      </Setter>
+    </Style>
+    <Style Selector="ScrollBar:horizontal">
+      <Setter Property="Height" Value="6" />
+      <Setter Property="MinHeight" Value="6" />
+      <Setter Property="VerticalAlignment" Value="Bottom" />
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Border Background="Transparent" Padding="2,0,2,1">
+            <Track Name="PART_Track"
+                   IsDirectionReversed="False"
+                   Orientation="Horizontal"
+                   Minimum="{TemplateBinding Minimum}"
+                   Maximum="{TemplateBinding Maximum}"
+                   Value="{TemplateBinding Value, Mode=TwoWay}"
+                   ViewportSize="{TemplateBinding ViewportSize}"
+                   DeferThumbDrag="{TemplateBinding ScrollViewer.IsDeferredScrollingEnabled}">
+              <Track.Thumb>
+                <Thumb x:Name="PART_Thumb"
+                       Height="3"
+                       MinWidth="20"
+                       VerticalAlignment="Bottom"
+                       Background="{DynamicResource OAScrollThumbIdle}"
+                       CornerRadius="1.5">
+                  <Thumb.Template>
+                    <ControlTemplate>
+                      <Border Background="{TemplateBinding Background}"
+                              CornerRadius="{TemplateBinding CornerRadius}" />
+                    </ControlTemplate>
+                  </Thumb.Template>
+                </Thumb>
+              </Track.Thumb>
+            </Track>
+          </Border>
+        </ControlTemplate>
+      </Setter>
+    </Style>
+    <Style Selector="ScrollViewer.scrolling ScrollBar /template/ Thumb#PART_Thumb">
+      <Setter Property="Background" Value="{DynamicResource OAScrollThumbActive}" />
+    </Style>
+    <Style Selector="ScrollBar:pointerover /template/ Thumb#PART_Thumb">
+      <Setter Property="Background" Value="{DynamicResource OAScrollThumbActive}" />
+    </Style>
+    <Style Selector="ScrollBar /template/ Thumb#PART_Thumb:pressed">
+      <Setter Property="Background" Value="{DynamicResource OAScrollThumbActive}" />
+    </Style>
+    <Style Selector="ScrollBar:vertical:pointerover /template/ Thumb#PART_Thumb">
+      <Setter Property="Width" Value="4" />
+      <Setter Property="CornerRadius" Value="2" />
+    </Style>
+    <Style Selector="ScrollViewer.scrolling ScrollBar:vertical /template/ Thumb#PART_Thumb">
+      <Setter Property="Width" Value="4" />
+      <Setter Property="CornerRadius" Value="2" />
+    </Style>
+    <Style Selector="ScrollBar:horizontal:pointerover /template/ Thumb#PART_Thumb">
+      <Setter Property="Height" Value="4" />
+      <Setter Property="CornerRadius" Value="2" />
+    </Style>
+    <Style Selector="ScrollViewer.scrolling ScrollBar:horizontal /template/ Thumb#PART_Thumb">
+      <Setter Property="Height" Value="4" />
+      <Setter Property="CornerRadius" Value="2" />
+    </Style>
+  </Application.Styles>
+</Application>
