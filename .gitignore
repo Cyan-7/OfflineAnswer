@@ -1,4 +1,4 @@
-# .NET build outputs
+# .NET build outputs & IDE user files
 [Bb]in/
 [Oo]bj/
 *.user
@@ -6,8 +6,28 @@
 *.pdb
 .vs/
 
-# Published launcher, runtime, rollback, build backups & release packages
+# Local IDE & editor settings
+/.vscode/
+/.idea/
+
+# Local development guidelines, design specs, internal docs & local dev/eval scripts
+/AGENTS.md
+/CLAUDE.md
+/CURSOR.md
+/.claude/
+/.cursor/
+/.agent/
+/.agents/
+/design/
+/docs/
+/tools/Complete-Local.ps1
+/tools/Build-CourseAnswers.ps1
+/tools/Compare-LocalAnswers.ps1
+/tools/Test-AnswerQuality.ps1
+
+# Published launcher, personal config, runtime data, rollback, build backups & release packages
 /OfflineAnswer.exe
+/config.json
 /.offlineanswer/*
 !/.offlineanswer/使用说明.md
 !/.offlineanswer/licenses/
@@ -16,12 +36,6 @@
 /.build/
 /dist/
 /library/
-
-# Keep review screenshots and temporary UI exports out of the source tree.
-/docs/ui-audit-*/
-/docs/ui-material-*/
-/docs/ui-revision-*/
-/docs/ui-handoff/screens/
 
 # Logs & temporary files
 *.log
