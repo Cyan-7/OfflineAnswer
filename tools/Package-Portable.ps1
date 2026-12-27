@@ -95,10 +95,10 @@ try {
         }
     }
 
-    # Generate clean default config (no personal keys, endpoints, or hotkeys).
+    # Generate clean default config (no personal keys or endpoints).
     $defaultConfig = [ordered]@{
-        answer_hotkey     = 'Ctrl+Alt+B'
-        screenshot_hotkey = 'Ctrl+Alt+S'
+        answer_hotkey     = 'Ctrl+L'
+        screenshot_hotkey = 'Ctrl+S'
         online_mode       = $false
         online_base_url   = 'https://api.deepseek.com'
         online_model      = 'deepseek-flash'

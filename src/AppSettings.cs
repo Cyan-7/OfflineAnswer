@@ -9,20 +9,23 @@ internal sealed record AppSettings
     internal const string SmallModel = "Qwen3.5-2B-Q4_K_M.gguf";
     internal const string DefaultModel = "Qwen3.5-4B-Q4_K_M.gguf";
     private const string LegacyModel = "Qwen3-4B-Instruct-2507-Q4_K_M.gguf";
+    internal const string DefaultAnswerHotkey = "Ctrl+L";
+    internal const string DefaultScreenshotHotkey = "Ctrl+S";
     internal const string DefaultRestartHotkey = "Ctrl+Alt+Shift+R";
+    internal const string DefaultExitHotkey = "Ctrl+Alt+Shift+X";
 
     internal const string DefaultOnlineBaseUrl = "https://api.deepseek.com";
     internal const string DefaultOnlineModel = "deepseek-flash";
 
-    public string AnswerHotkey { get; init; } = "Ctrl+Alt+B";
-    public string ScreenshotHotkey { get; init; } = "Ctrl+Alt+S";
+    public string AnswerHotkey { get; init; } = DefaultAnswerHotkey;
+    public string ScreenshotHotkey { get; init; } = DefaultScreenshotHotkey;
     public bool OnlineMode { get; init; }
     public string OnlineBaseUrl { get; init; } = DefaultOnlineBaseUrl;
     public string OnlineModel { get; init; } = DefaultOnlineModel;
     public bool OnlineVision { get; init; }
     public bool AllowLocalHttp { get; init; }
     public string GpuMode { get; init; } = "auto";
-    public string ExitHotkey { get; init; } = "Ctrl+Alt+Shift+X";
+    public string ExitHotkey { get; init; } = DefaultExitHotkey;
     public string RestartHotkey { get; init; } = DefaultRestartHotkey;
     public bool RetrievalEnabled { get; init; } = true;
     public bool ShowInferenceDot { get; init; } = true;
@@ -204,6 +207,20 @@ internal sealed record AppSettings
         string name = Path.GetFileNameWithoutExtension(file);
         if (name.EndsWith("-Q4_K_M", StringComparison.OrdinalIgnoreCase))
             name = name[..^"-Q4_K_M".Length];
+        if (Path.IsPathRooted(file) && Path.GetDirectoryName(file) is { Length: > 0 } dir)
+        {
+            string sibling = Path.Combine(dir, name + "-mmproj-F16.gguf");
+            if (File.Exists(sibling))
+                return sibling;
+            int siblingDash = name.LastIndexOf('-');
+            if (siblingDash > 0)
+            {
+                string siblingFallback = Path.Combine(dir, name[..siblingDash] + "-mmproj-F16.gguf");
+                if (File.Exists(siblingFallback))
+                    return siblingFallback;
+            }
+            return sibling;
+        }
         string candidate = ModelPath(root, name + "-mmproj-F16.gguf");
         if (File.Exists(candidate))
             return candidate;

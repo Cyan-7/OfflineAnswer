@@ -103,7 +103,7 @@
                 <local:SpringButton Grid.Column="1" x:Name="AnswerKey" Classes="KeyCap" VerticalAlignment="Center"
                                     AutomationProperties.Name="答题快捷键" Click="OnRecord" />
                 <TextBlock x:Name="AnswerKeyError" Grid.Row="1" Grid.ColumnSpan="2" Classes="Detail"
-                           Foreground="{DynamicResource OAError}" IsVisible="False" Margin="0,0,0,8" />
+                           IsVisible="False" Margin="0,0,0,8" />
               </Grid>
               <Border Classes="Sep" />
               <Grid Margin="16,0" MinHeight="44" ColumnDefinitions="*,Auto" RowDefinitions="*,Auto" ColumnSpacing="12">
@@ -111,7 +111,7 @@
                 <local:SpringButton Grid.Column="1" x:Name="ScreenshotKey" Classes="KeyCap" VerticalAlignment="Center"
                                     AutomationProperties.Name="截图快捷键" Click="OnRecord" />
                 <TextBlock x:Name="ScreenshotKeyError" Grid.Row="1" Grid.ColumnSpan="2" Classes="Detail"
-                           Foreground="{DynamicResource OAError}" IsVisible="False" Margin="0,0,0,8" />
+                           IsVisible="False" Margin="0,0,0,8" />
               </Grid>
               <Border Classes="Sep" />
               <Grid Margin="16,0" MinHeight="44" ColumnDefinitions="*,Auto" RowDefinitions="*,Auto" ColumnSpacing="12">
@@ -119,7 +119,7 @@
                 <local:SpringButton Grid.Column="1" x:Name="RestartKey" Classes="KeyCap" VerticalAlignment="Center"
                                     AutomationProperties.Name="重新启动快捷键" Click="OnRecord" />
                 <TextBlock x:Name="RestartKeyError" Grid.Row="1" Grid.ColumnSpan="2" Classes="Detail"
-                           Foreground="{DynamicResource OAError}" IsVisible="False" Margin="0,0,0,8" />
+                           IsVisible="False" Margin="0,0,0,8" />
               </Grid>
               <Border Classes="Sep" />
               <Grid Margin="16,0" MinHeight="44" ColumnDefinitions="*,Auto" RowDefinitions="*,Auto" ColumnSpacing="12">
@@ -127,7 +127,7 @@
                 <local:SpringButton Grid.Column="1" x:Name="ExitKey" Classes="KeyCap" VerticalAlignment="Center"
                                     AutomationProperties.Name="退出快捷键" Click="OnRecord" />
                 <TextBlock x:Name="ExitKeyError" Grid.Row="1" Grid.ColumnSpan="2" Classes="Detail"
-                           Foreground="{DynamicResource OAError}" IsVisible="False" Margin="0,0,0,8" />
+                           IsVisible="False" Margin="0,0,0,8" />
               </Grid>
             </StackPanel>
           </Border>

@@ -14,9 +14,13 @@ if (args is ["--config-smoke"])
 	try
 	{
 		var defaults = AppSettings.Load(path);
+		if (defaults.AnswerHotkey != "Ctrl+L"
+			|| defaults.ScreenshotHotkey != "Ctrl+S"
+			|| defaults.RestartHotkey != "Ctrl+Alt+Shift+R"
+			|| defaults.ExitHotkey != "Ctrl+Alt+Shift+X")
+			throw new Exception($"Unexpected default hotkeys: {defaults.AnswerHotkey}, {defaults.ScreenshotHotkey}, {defaults.RestartHotkey}, {defaults.ExitHotkey}");
 		var settings = defaults with
 		{
-			AnswerHotkey = "Ctrl+L",
 			AdditionalValues = new()
 			{
 				["custom"] = JsonSerializer.SerializeToElement(new { url = "https://example.com", items = new[] { 1, 2 } })
@@ -26,6 +30,7 @@ if (args is ["--config-smoke"])
 		string text = File.ReadAllText(path);
 		using var document = JsonDocument.Parse(text, new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip });
 		if (!text.Contains("\"answer_hotkey\": \"Ctrl+L\",") ||
+			!text.Contains("\"screenshot_hotkey\": \"Ctrl+S\",") ||
 			!text.Contains("// 配置中使用的模型名称。") ||
 			document.RootElement.GetProperty("custom").GetProperty("url").GetString() != "https://example.com")
 			throw new Exception("Invalid generated JSONC");

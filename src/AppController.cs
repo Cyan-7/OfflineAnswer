@@ -135,8 +135,50 @@ internal sealed class AppController : IDisposable
 		workflow.ScreenshotShortcut = host.ScreenshotBinding?.Label;
 		Dispatcher.UIThread.Post(() =>
 		{
-			if (!disposed) answerWindow?.UpdateHint();
+			if (disposed) return;
+			answerWindow?.UpdateHint();
+			settingsWindow?.RefreshHotkeys();
 		});
+	}
+
+	private HotkeyRegistrationState BuildHotkeyRegistrationState()
+	{
+		bool screenshotSupported = SupportsScreenshots(settings);
+		string? screenshotReason = null;
+		if (!screenshotSupported)
+		{
+			if (settings.OnlineMode)
+			{
+				screenshotReason = "在线模式未开启截图输入，可在「在线服务」中开启。";
+			}
+			else if (modelManager.IsDownloading
+				&& string.Equals(modelManager.ActiveDownloadModelFile, settings.ActiveModel, StringComparison.OrdinalIgnoreCase))
+			{
+				screenshotReason = "本机模型下载完成后自动生效。";
+			}
+			else if (!File.Exists(AppSettings.ModelPath(AppLog.RuntimeDirectory, settings.ActiveModel)))
+			{
+				screenshotReason = "安装本机模型后自动生效。";
+			}
+			else
+			{
+				screenshotReason = "当前本机模型缺少视觉文件，在「本机模型」补齐视觉后生效。";
+			}
+		}
+		return new HotkeyRegistrationState(
+			host.AnswerBinding?.Label,
+			host.ScreenshotBinding?.Label,
+			host.RestartBinding?.Label,
+			host.ExitBinding?.Label,
+			screenshotSupported,
+			screenshotReason);
+	}
+
+	private void RefreshReadyStatus()
+	{
+		if (status is not ("已就绪" or "截图键不可用")) return;
+		status = SupportsScreenshots(settings) && host.ScreenshotBinding == null ? "截图键不可用" : "已就绪";
+		trayMenu?.UpdateStatus(DisplayStatus);
 	}
 
 	private void EnsureBeadWindow()
@@ -259,11 +301,7 @@ internal sealed class AppController : IDisposable
 			updated => ApplySettings(updated, fromTrayQuickSwitch: false),
 			picker,
 			() => HardwareSummary,
-			() => new HotkeyRegistrationState(
-				host.AnswerBinding?.Label,
-				host.ScreenshotBinding?.Label,
-				host.RestartBinding?.Label,
-				host.ExitBinding?.Label),
+			() => BuildHotkeyRegistrationState(),
 			updateStatusText,
 			modelManager,
 			UninstallModelAsync);
@@ -352,6 +390,7 @@ internal sealed class AppController : IDisposable
 
 	private string? ApplySettings(AppSettings updated, bool fromTrayQuickSwitch)
 	{
+		bool keepingMissingLocalModel = false;
 		if (updated.OnlineMode)
 		{
 			if (!AppSettings.TryNormalizeBaseUrl(updated.OnlineBaseUrl, updated.AllowLocalHttp, out string normalized, out string? urlError))
@@ -362,7 +401,12 @@ internal sealed class AppController : IDisposable
 		}
 		else if (!File.Exists(AppSettings.ModelPath(AppLog.RuntimeDirectory, updated.ActiveModel)))
 		{
-			return $"尚未安装模型 {updated.ActiveModel}，请点击「下载」安装。";
+			bool sameMissingModel = !fromTrayQuickSwitch
+				&& !settings.OnlineMode
+				&& string.Equals(updated.ActiveModel, settings.ActiveModel, StringComparison.OrdinalIgnoreCase);
+			if (!sameMissingModel)
+				return $"尚未安装模型 {updated.ActiveModel}，请点击「下载」安装。";
+			keepingMissingLocalModel = true;
 		}
 
 		bool hotkeysChanged = updated.AnswerHotkey != settings.AnswerHotkey
@@ -373,7 +417,7 @@ internal sealed class AppController : IDisposable
 		bool retrievalChanged = updated.RetrievalEnabled != settings.RetrievalEnabled;
 		bool providerChanged = HasProviderChanged(settings, updated);
 
-		if (!providerChanged)
+		if (!providerChanged || keepingMissingLocalModel)
 		{
 			try { updated.Save(AppSettings.ConfigPath); }
 			catch (Exception error) { return $"保存配置失败：{error.Message}"; }
@@ -385,6 +429,7 @@ internal sealed class AppController : IDisposable
 			{
 				host.Rebind(updated, SupportsScreenshots(updated));
 				SyncHotkeysToWorkflow();
+				RefreshReadyStatus();
 			}
 			picker.Refresh();
 			answerWindow?.UpdateHint();
@@ -703,6 +748,7 @@ internal sealed class AppController : IDisposable
 			picker.Refresh();
 			host.Rebind(settings, SupportsScreenshots(settings));
 			SyncHotkeysToWorkflow();
+			RefreshReadyStatus();
 
 			if (provider is MissingLocalModelProvider
 				&& !settings.OnlineMode

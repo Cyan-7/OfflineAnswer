@@ -38,6 +38,7 @@ internal sealed class Win32MessageHost : IDisposable
 
 	private static readonly HotkeyBinding[] AnswerDefaults =
 	[
+		new HotkeyBinding(2u, 'L', AppSettings.DefaultAnswerHotkey),
 		new HotkeyBinding(3u, 'B', "Ctrl+Alt+B"),
 		new HotkeyBinding(7u, 'B', "Ctrl+Alt+Shift+B"),
 		new HotkeyBinding(7u, 'J', "Ctrl+Alt+Shift+J")
@@ -45,7 +46,7 @@ internal sealed class Win32MessageHost : IDisposable
 
 	private static readonly HotkeyBinding[] ExitDefaults =
 	[
-		new HotkeyBinding(7u, 'X', "Ctrl+Alt+Shift+X"),
+		new HotkeyBinding(7u, 'X', AppSettings.DefaultExitHotkey),
 		new HotkeyBinding(7u, 'E', "Ctrl+Alt+Shift+E")
 	];
 
@@ -183,17 +184,27 @@ internal sealed class Win32MessageHost : IDisposable
 		if (disposed) return;
 		UnregisterAll();
 
-		RegisterAvailable((int)HotkeyAction.Answer, "答题", Bindings(settings.AnswerHotkey, AnswerDefaults));
-		RegisterAvailable((int)HotkeyAction.Exit, "退出", Bindings(settings.ExitHotkey, ExitDefaults));
-		RegisterAvailable((int)HotkeyAction.Restart, "重启", Bindings(settings.RestartHotkey, RestartDefaults));
-		if (enableScreenshot && HotkeyBinding.Parse(settings.ScreenshotHotkey) is { } shot)
+		var answerConfigured = HotkeyBinding.Parse(settings.AnswerHotkey);
+		var exitConfigured = HotkeyBinding.Parse(settings.ExitHotkey);
+		var restartConfigured = HotkeyBinding.Parse(settings.RestartHotkey);
+		var screenshotConfigured = enableScreenshot ? HotkeyBinding.Parse(settings.ScreenshotHotkey) : null;
+
+		RegisterAvailable((int)HotkeyAction.Answer, "答题",
+			Bindings(settings.AnswerHotkey, AnswerDefaults, [exitConfigured, restartConfigured, screenshotConfigured]));
+		RegisterAvailable((int)HotkeyAction.Exit, "退出",
+			Bindings(settings.ExitHotkey, ExitDefaults, [answerConfigured, restartConfigured, screenshotConfigured]));
+		RegisterAvailable((int)HotkeyAction.Restart, "重启",
+			Bindings(settings.RestartHotkey, RestartDefaults, [answerConfigured, exitConfigured, screenshotConfigured]));
+		if (screenshotConfigured is { } shot)
 		{
 			RegisterAvailable((int)HotkeyAction.Screenshot, "截图", [shot]);
 		}
 
+		string screenshotLog = registered.GetValueOrDefault((int)HotkeyAction.Screenshot)?.Label
+			?? (enableScreenshot ? "未注册" : "未启用");
 		AppLog.Write(
 			$"热键已注册。答题 {registered.GetValueOrDefault((int)HotkeyAction.Answer)?.Label ?? "未注册"}，" +
-			$"截图 {registered.GetValueOrDefault((int)HotkeyAction.Screenshot)?.Label ?? "未注册"}，" +
+			$"截图 {screenshotLog}，" +
 			$"重启 {registered.GetValueOrDefault((int)HotkeyAction.Restart)?.Label ?? "未注册"}，" +
 			$"退出 {registered.GetValueOrDefault((int)HotkeyAction.Exit)?.Label ?? "未注册"}。");
 		HotkeysChanged?.Invoke();
@@ -236,15 +247,19 @@ internal sealed class Win32MessageHost : IDisposable
 		return true;
 	}
 
-	private static HotkeyBinding[] Bindings(string configured, HotkeyBinding[] defaults)
+	private static HotkeyBinding[] Bindings(string configured, HotkeyBinding[] defaults, HotkeyBinding?[] reservedByOthers)
 	{
+		bool Reserved(HotkeyBinding candidate) =>
+			reservedByOthers.Any(other => other is not null && other.Key == candidate.Key && other.Modifiers == candidate.Modifiers);
+
+		HotkeyBinding[] fallbacks = defaults.Where(item => !Reserved(item)).ToArray();
 		HotkeyBinding? binding = HotkeyBinding.Parse(configured);
 		if (binding is null)
 		{
 			AppLog.Write($"快捷键配置无效：{configured}。使用默认快捷键。");
-			return defaults;
+			return fallbacks;
 		}
-		return defaults.Where(item => item.Key != binding.Key || item.Modifiers != binding.Modifiers)
+		return fallbacks.Where(item => item.Key != binding.Key || item.Modifiers != binding.Modifiers)
 			.Prepend(binding).ToArray();
 	}
 

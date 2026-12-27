@@ -14,7 +14,9 @@ internal sealed record HotkeyRegistrationState(
 	string? Answer,
 	string? Screenshot,
 	string? Restart,
-	string? Exit);
+	string? Exit,
+	bool ScreenshotEnabled = true,
+	string? ScreenshotDisabledReason = null);
 
 public sealed partial class SettingsWindow : Window
 {
@@ -40,6 +42,7 @@ public sealed partial class SettingsWindow : Window
 	private readonly string[] pageTitles = ["常规", "快捷键", "本机模型", "在线服务"];
 
 	private readonly string[] values;
+	private readonly string?[] keyValidationErrors = new string?[4];
 	private readonly Button[] keyButtons;
 	private readonly TextBlock[] errors;
 	private readonly List<ModelRowView> modelRows = [];
@@ -176,7 +179,9 @@ public sealed partial class SettingsWindow : Window
 		};
 		OnlineVisionSwitch.CheckedChanged += (_, _) =>
 		{
-			if (!syncing) draft = draft with { OnlineVision = OnlineVisionSwitch.IsChecked };
+			if (syncing) return;
+			draft = draft with { OnlineVision = OnlineVisionSwitch.IsChecked };
+			if (recording < 0) RefreshKeys();
 		};
 		AllowLocalHttpSwitch.CheckedChanged += (_, _) =>
 		{
@@ -599,6 +604,9 @@ public sealed partial class SettingsWindow : Window
 		HardwareSummaryText.Text = summary;
 		HardwareSummaryText.IsVisible = !string.IsNullOrEmpty(summary);
 
+		if (recording < 0)
+			RefreshKeys();
+
 		syncing = prev;
 	}
 
@@ -732,6 +740,7 @@ public sealed partial class SettingsWindow : Window
 			if (!IsVisible && !IsLoaded)
 				return;
 			RefreshModelRows();
+			if (recording < 0) RefreshKeys();
 			if (state.Phase == ModelTransferPhase.Failed && !string.IsNullOrWhiteSpace(state.ErrorMessage))
 				SetFeedback(state.ErrorMessage, isError: true);
 		});
@@ -750,6 +759,7 @@ public sealed partial class SettingsWindow : Window
 				modelIndex = Array.FindIndex(draft.Models, m => m.File.Equals(draft.ActiveModel, StringComparison.OrdinalIgnoreCase));
 			}
 			RefreshModelRows();
+			if (recording < 0) RefreshKeys();
 		});
 	}
 
@@ -1201,24 +1211,125 @@ public sealed partial class SettingsWindow : Window
 		Increase.IsEnabled = manualThreads < maxThreads;
 	}
 
+	internal void RefreshHotkeys()
+	{
+		if (recording < 0)
+			RefreshKeys();
+	}
+
+	private static bool SameHotkeyBinding(string? left, string? right)
+	{
+		var a = HotkeyBinding.Parse(left);
+		var b = HotkeyBinding.Parse(right);
+		return a != null && b != null && a.Key == b.Key && a.Modifiers == b.Modifiers;
+	}
+
+	private static string FormatHotkeyDisplay(string value) =>
+		string.Join(" + ", value.Split('+', StringSplitOptions.TrimEntries));
+
+	private bool DraftSupportsScreenshots() =>
+		draft.OnlineMode
+			? draft.OnlineVision
+			: File.Exists(AppSettings.ProjectorPath(AppLog.RuntimeDirectory, draft.ActiveModel));
+
+	private string GetDraftScreenshotDisabledReason(HotkeyRegistrationState? reg)
+	{
+		if (draft.OnlineMode)
+			return "在线模式未开启截图输入，可在「在线服务」中开启。";
+		if (modelManager is { IsDownloading: true }
+			&& string.Equals(modelManager.ActiveDownloadModelFile, draft.ActiveModel, StringComparison.OrdinalIgnoreCase))
+			return "本机模型下载完成后自动生效。";
+		if (!File.Exists(AppSettings.ModelPath(AppLog.RuntimeDirectory, draft.ActiveModel)))
+			return "安装本机模型后自动生效。";
+		if (!File.Exists(AppSettings.ProjectorPath(AppLog.RuntimeDirectory, draft.ActiveModel)))
+			return "当前本机模型缺少视觉文件，在「本机模型」补齐视觉后生效。";
+		return reg?.ScreenshotDisabledReason ?? "当前模式未启用截图输入。";
+	}
+
 	private void RefreshKeys()
 	{
 		var ink = AppResources.Brush(this, "OAInk");
+		var muted = AppResources.Brush(this, "OAMuted");
 		var warn = AppResources.Brush(this, "OAWarning");
+		var err = AppResources.Brush(this, "OAError");
 		var reg = getRegisteredHotkeys?.Invoke();
 		string?[] registered = [reg?.Answer, reg?.Restart, reg?.Exit, reg?.Screenshot];
+		bool draftScreenshotEnabled = DraftSupportsScreenshots();
 
 		for (int i = 0; i < keyButtons.Length; i++)
 		{
 			string value = values[i];
 			bool parsed = HotkeyBinding.Parse(value) != null;
-			bool isUnregistered = reg != null && string.IsNullOrWhiteSpace(registered[i]) && string.Equals(value, OriginalKeyValue(i), StringComparison.OrdinalIgnoreCase);
-			string label = !parsed ? "未设置"
-				: string.Join(" + ", value.Split('+', StringSplitOptions.TrimEntries));
-			if (isUnregistered && parsed && (i != 3 || !string.IsNullOrWhiteSpace(value)))
-				label += "（未注册）";
-			keyButtons[i].Content = label;
-			keyButtons[i].Foreground = isUnregistered ? warn : ink;
+			bool unchanged = SameHotkeyBinding(value, OriginalKeyValue(i))
+				|| string.Equals(value, OriginalKeyValue(i), StringComparison.OrdinalIgnoreCase);
+			string label = !parsed ? "未设置" : FormatHotkeyDisplay(value);
+			IBrush keyForeground = ink;
+			string? hintText = null;
+			IBrush hintForeground = muted;
+
+			if (i == 3 && reg != null)
+			{
+				if (!draftScreenshotEnabled)
+				{
+					if (parsed)
+						keyForeground = muted;
+					hintText = GetDraftScreenshotDisabledReason(reg);
+					hintForeground = muted;
+				}
+				else if (!reg.ScreenshotEnabled)
+				{
+					hintText = "保存后将自动注册截图快捷键。";
+					hintForeground = muted;
+				}
+				else if (unchanged && parsed && string.IsNullOrWhiteSpace(registered[i]))
+				{
+					label += "（未注册）";
+					keyForeground = warn;
+					hintText = "此快捷键已被系统或其他应用占用，请点击更换。";
+					hintForeground = warn;
+				}
+			}
+			else if (reg != null && unchanged && parsed)
+			{
+				if (string.IsNullOrWhiteSpace(registered[i]))
+				{
+					label += "（未注册）";
+					keyForeground = warn;
+					hintText = "此快捷键已被系统或其他应用占用，请点击更换。";
+					hintForeground = warn;
+				}
+				else if (!SameHotkeyBinding(value, registered[i]))
+				{
+					label += "（已占用）";
+					keyForeground = warn;
+					hintText = $"已被其他应用占用，当前临时使用 {FormatHotkeyDisplay(registered[i]!)}。";
+					hintForeground = warn;
+				}
+			}
+
+			if (recording != i)
+			{
+				keyButtons[i].Content = label;
+				keyButtons[i].Foreground = keyForeground;
+			}
+
+			if (!string.IsNullOrEmpty(keyValidationErrors[i]))
+			{
+				errors[i].Text = keyValidationErrors[i];
+				errors[i].Foreground = err;
+				errors[i].IsVisible = true;
+			}
+			else if (!string.IsNullOrEmpty(hintText))
+			{
+				errors[i].Text = hintText;
+				errors[i].Foreground = hintForeground;
+				errors[i].IsVisible = true;
+			}
+			else
+			{
+				errors[i].Text = "";
+				errors[i].IsVisible = false;
+			}
 		}
 	}
 
@@ -1314,28 +1425,34 @@ public sealed partial class SettingsWindow : Window
 
 	private void KeyError(int button, string message)
 	{
-		errors[button].Text = message;
-		errors[button].IsVisible = true;
+		keyValidationErrors[button] = message;
+		RefreshKeys();
 	}
 
-	private bool ValidateKey(int index)
+	private bool ValidateKey(int index, bool checkAvailability = true)
 	{
+		keyValidationErrors[index] = null;
 		var binding = HotkeyBinding.Parse(values[index]);
 		if (binding is null)
 			KeyError(index, "请设置有效的快捷键。");
 		else if (values.Where((_, i) => i != index).Select(HotkeyBinding.Parse)
 			.Any(other => other?.Key == binding.Key && other.Modifiers == binding.Modifiers))
 			KeyError(index, "此快捷键已用于其他操作，请重新录制。");
-		else if (!canRegister(binding))
+		else if (checkAvailability && !canRegister(binding))
 			KeyError(index, "此快捷键已被系统或其他应用占用。");
-		else return true;
+		else
+		{
+			RefreshKeys();
+			return true;
+		}
 		return false;
 	}
 
 	private void SetFeedback(string? message = null, bool isError = true)
 	{
 		feedbackIsError = isError;
-		foreach (var error in errors) error.IsVisible = false;
+		Array.Clear(keyValidationErrors);
+		RefreshKeys();
 		Feedback.Text = message ?? "";
 		Feedback.Foreground = AppResources.Brush(this, isError ? "OAError" : "OAPositive");
 		Feedback.IsVisible = !string.IsNullOrEmpty(message);
@@ -1349,10 +1466,14 @@ public sealed partial class SettingsWindow : Window
 		StopRecording();
 		SetFeedback();
 
+		bool draftScreenshotEnabled = DraftSupportsScreenshots();
 		for (int i = 0; i < values.Length; i++)
 		{
-			if (ValidateKey(i)) continue;
-			string error = errors[i].Text ?? "";
+			bool checkAvailability = i != 3
+				|| draftScreenshotEnabled
+				|| !SameHotkeyBinding(values[3], originalSettings.ScreenshotHotkey);
+			if (ValidateKey(i, checkAvailability)) continue;
+			string error = keyValidationErrors[i] ?? "";
 			SelectPage(1);
 			KeyError(i, error);
 			return;
@@ -1402,7 +1523,9 @@ public sealed partial class SettingsWindow : Window
 		}
 
 		string file = draft.Models[modelIndex].File;
-		if (!draft.OnlineMode && !File.Exists(AppSettings.ModelPath(AppLog.RuntimeDirectory, file)))
+		bool switchingToLocalModel = originalSettings.OnlineMode
+			|| !string.Equals(file, originalSettings.ActiveModel, StringComparison.OrdinalIgnoreCase);
+		if (!draft.OnlineMode && switchingToLocalModel && !File.Exists(AppSettings.ModelPath(AppLog.RuntimeDirectory, file)))
 		{
 			SelectPage(2);
 			SetFeedback($"缺少模型文件 {file}。");
