@@ -1,0 +1,56 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Run regression checks
+        shell: pwsh
+        run: |
+          dotnet run --project tests/Regression/Regression.csproj -c Release -- --update-smoke
+          dotnet run --project tests/Regression/Regression.csproj -c Release -- --model-smoke
+          dotnet run --project tests/Regression/Regression.csproj -c Release -- --config-smoke
+
+      - name: Package update bundle and manifest
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -match '^v') {
+            $ver = $env:GITHUB_REF_NAME.TrimStart('v', 'V')
+          } else {
+            [xml]$csproj = Get-Content -LiteralPath src/OfflineAnswer.csproj -Raw
+            $ver = [string]($csproj.Project.PropertyGroup.Version | Select-Object -First 1)
+          }
+          pwsh -NoProfile -ExecutionPolicy Bypass -File tools/Package-Update.ps1 -Version $ver -Repository $env:GITHUB_REPOSITORY -IncludeFullInstaller:$false -OutputDir dist
+          "RELEASE_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "v$env:RELEASE_VERSION"
+          $updateZip = "dist/OfflineAnswer-Update-$tag.zip"
+          $manifest = "dist/update-manifest.json"
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $updateZip $manifest --clobber
+          } else {
+            gh release create $tag $updateZip $manifest --title "OfflineAnswer $tag" --generate-notes
+          }

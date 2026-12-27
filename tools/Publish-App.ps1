@@ -46,7 +46,11 @@ try {
         throw "dotnet publish failed with exit code $LASTEXITCODE."
     }
 
-    $sdkRoot = 'C:\Program Files\dotnet'
+    $sdkRoot = if ($env:DOTNET_ROOT -and (Test-Path -LiteralPath $env:DOTNET_ROOT)) {
+        $env:DOTNET_ROOT
+    } else {
+        Split-Path (Get-Command dotnet).Source
+    }
     $hostModelDll = Get-ChildItem "$sdkRoot\sdk" -Recurse -Filter 'Microsoft.NET.HostModel.dll' -ErrorAction SilentlyContinue |
         Where-Object { $_.FullName -notmatch 'net472' } |
         Sort-Object FullName -Descending |
