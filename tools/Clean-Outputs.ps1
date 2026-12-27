@@ -9,7 +9,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 $targets = @()
 $dist = Join-Path $root 'dist'
-$pattern = '^OfflineAnswer-(Update-v(?<v>\d+\.\d+\.\d+)|v(?<v>\d+\.\d+\.\d+)-win-x64-NoModel|Portable-v(?<v>\d+\.\d+\.\d+)-(2B|4B|Full)(-NoVision)?)\.zip$'
+$pattern = '^OfflineAnswer-((Update-v(?<v>\d+\.\d+\.\d+)|v(?<v>\d+\.\d+\.\d+)-win-x64-NoModel|Portable-v(?<v>\d+\.\d+\.\d+)-(2B|4B|Full)(-NoVision)?)\.zip|Setup-v(?<v>\d+\.\d+\.\d+)-win-x64\.exe)$'
 if ($ReplacedBy) {
     # Only retire older builds of the same variant in the default output folder.
     $new = Get-Item -LiteralPath $ReplacedBy

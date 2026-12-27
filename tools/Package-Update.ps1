@@ -3,6 +3,8 @@
     [string]$Repository = '',
     [switch]$IncludeEngine,
     [bool]$IncludeFullInstaller = $true,
+    [bool]$IncludeNoModelZip = $true,
+    [switch]$BuildSetupExe,
     [string[]]$Mirrors = @(),
     [string]$SigningKeyPath = '',
     [string]$Notes = '',
@@ -80,6 +82,25 @@ function Assert-NoForbiddenFiles([string]$StageDir, [bool]$ForbidConfigAndLibrar
     }
 }
 
+function Resolve-IsccPath {
+    if (-not [string]::IsNullOrWhiteSpace($env:ISCC_PATH) -and (Test-Path -LiteralPath $env:ISCC_PATH)) {
+        return $env:ISCC_PATH
+    }
+    $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+    if ($cmd) {
+        return $cmd.Source
+    }
+    foreach ($candidate in @(
+        'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
+        'C:\Program Files\Inno Setup 6\ISCC.exe'
+    )) {
+        if (Test-Path -LiteralPath $candidate) {
+            return $candidate
+        }
+    }
+    return $null
+}
+
 $workRoot = Join-Path ([IO.Path]::GetTempPath()) ("OfflineAnswer-Release-" + [guid]::NewGuid().ToString('N'))
 $baseStage = Join-Path $workRoot 'base'
 $updateStage = Join-Path $workRoot 'update'
@@ -121,7 +142,8 @@ try {
     Assert-NoForbiddenFiles -StageDir $updateStage -ForbidConfigAndLibrary $true
 
     # 2) Optional first-time GitHub installer stage (includes engine-13045 & clean config.json, no model/).
-    if ($IncludeFullInstaller) {
+    $needInstallerStage = $IncludeFullInstaller -or $BuildSetupExe
+    if ($needInstallerStage) {
         $null = New-Item -ItemType Directory -Force $installerStage
         Copy-Item -Path (Join-Path $baseStage '*') -Destination $installerStage -Recurse -Force
         $engineSrc = Join-Path $sourceRuntime 'engine-13045'
@@ -159,8 +181,19 @@ try {
         Assert-NoForbiddenFiles -StageDir $installerStage -ForbidConfigAndLibrary $false
     }
 
+    $issPath = Join-Path $PSScriptRoot 'installer\OfflineAnswer.iss'
+    $iconPath = Join-Path $repoRoot 'src\AppLogo.ico'
+    if ($BuildSetupExe) {
+        if (-not (Test-Path -LiteralPath $issPath)) {
+            throw "Inno Setup script not found: $issPath"
+        }
+        if (-not (Test-Path -LiteralPath $iconPath)) {
+            throw "Application icon not found: $iconPath"
+        }
+    }
+
     if ($DryRun) {
-        Write-Host "DryRun audit passed for v$Version (Repo=$Repository, IncludeEngine=$IncludeEngine, IncludeFullInstaller=$IncludeFullInstaller)."
+        Write-Host "DryRun audit passed for v$Version (Repo=$Repository, IncludeEngine=$IncludeEngine, IncludeFullInstaller=$IncludeFullInstaller, IncludeNoModelZip=$IncludeNoModelZip, BuildSetupExe=$BuildSetupExe)."
         return
     }
 
@@ -212,7 +245,32 @@ try {
     Write-Host "Manifest:       $manifestPath"
     Write-Host "SHA-256:        $updateSha256"
 
-    if ($IncludeFullInstaller) {
+    if ($BuildSetupExe) {
+        $iscc = Resolve-IsccPath
+        if (-not $iscc) {
+            throw 'Inno Setup compiler (ISCC.exe) not found. Install Inno Setup 6 or set ISCC_PATH.'
+        }
+        $setupExeName = "OfflineAnswer-Setup-v$Version-win-x64.exe"
+        $setupExePath = Join-Path $OutputDir $setupExeName
+        if (Test-Path -LiteralPath $setupExePath) {
+            Remove-Item -LiteralPath $setupExePath -Force
+        }
+        Write-Host "Compiling installer with $iscc -> $setupExePath"
+        & $iscc "/DMyAppVersion=$Version" "/DSourceDir=$installerStage" "/DOutputDir=$OutputDir" "/DAppIconPath=$iconPath" $issPath
+        if ($LASTEXITCODE -ne 0) {
+            throw "Inno Setup compilation failed with exit code $LASTEXITCODE."
+        }
+        if (-not (Test-Path -LiteralPath $setupExePath)) {
+            throw "Expected installer output not found: $setupExePath"
+        }
+        $setupInfo = Get-Item -LiteralPath $setupExePath
+        $setupSha256 = (Get-FileHash -LiteralPath $setupExePath -Algorithm SHA256).Hash.ToLowerInvariant()
+        Write-Host "Setup installer: $setupExePath ($([math]::Round($setupInfo.Length / 1MB, 2)) MB)"
+        Write-Host "Setup SHA-256:   $setupSha256"
+        & "$PSScriptRoot/Clean-Outputs.ps1" -ReplacedBy $setupExePath
+    }
+
+    if ($IncludeFullInstaller -and $IncludeNoModelZip) {
         $installerName = "OfflineAnswer-v$Version-win-x64-NoModel.zip"
         $installerZipPath = Join-Path $OutputDir $installerName
         New-CleanZipFromDirectory -SourceDir $installerStage -ZipPath $installerZipPath

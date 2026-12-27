@@ -28,14 +28,58 @@ jobs:
           dotnet run --project tests/Regression/Regression.csproj -c Release -- --model-smoke
           dotnet run --project tests/Regression/Regression.csproj -c Release -- --config-smoke
 
-      - name: Package update bundle and manifest
+      - name: Prepare inference engine
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $manifestPath = 'tools/engine-manifest.json'
+          if (-not (Test-Path -LiteralPath $manifestPath)) {
+            throw "Missing $manifestPath. Run tools/Package-Engine.ps1 locally and upload the engine asset first."
+          }
+          $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+          $tempDir = Join-Path $env:RUNNER_TEMP 'offlineanswer-engine'
+          $null = New-Item -ItemType Directory -Force $tempDir
+          gh release download $manifest.tag --pattern $manifest.asset --dir $tempDir --clobber
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to download $($manifest.asset) from release tag '$($manifest.tag)'. Please upload it as a GitHub Pre-release first."
+          }
+          $zipPath = Join-Path $tempDir $manifest.asset
+          $actualSha = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualSha -cne $manifest.sha256.ToLowerInvariant()) {
+            throw "Engine SHA-256 mismatch! Expected $($manifest.sha256), got $actualSha."
+          }
+          $targetDir = Join-Path '.offlineanswer' $manifest.name
+          if (Test-Path -LiteralPath $targetDir) {
+            Remove-Item -LiteralPath $targetDir -Recurse -Force
+          }
+          $null = New-Item -ItemType Directory -Force $targetDir
+          Expand-Archive -LiteralPath $zipPath -DestinationPath $targetDir -Force
+          $serverExe = Join-Path $targetDir 'llama-server.exe'
+          if (-not (Test-Path -LiteralPath $serverExe)) {
+            throw "Extracted engine is missing $serverExe"
+          }
+          Write-Host "Inference engine verified and extracted to $targetDir (SHA-256: $actualSha)"
+
+      - name: Ensure Inno Setup
+        shell: pwsh
+        run: |
+          $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path -LiteralPath $iscc) -and -not (Get-Command iscc -ErrorAction SilentlyContinue)) {
+            choco install innosetup -y --no-progress
+          }
+          if (-not (Test-Path -LiteralPath $iscc) -and -not (Get-Command iscc -ErrorAction SilentlyContinue)) {
+            throw 'Inno Setup (ISCC.exe) is unavailable after installation.'
+          }
+
+      - name: Package installer, update bundle and manifest
         shell: pwsh
         run: |
           $ver = & ./tools/Get-ReleaseVersion.ps1
           if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$ver") {
             throw "Tag $env:GITHUB_REF_NAME does not match project version v$ver"
           }
-          & ./tools/Package-Update.ps1 -Version $ver -Repository $env:GITHUB_REPOSITORY -IncludeFullInstaller:$false
+          & ./tools/Package-Update.ps1 -Version $ver -Repository $env:GITHUB_REPOSITORY -IncludeFullInstaller:$true -IncludeNoModelZip:$false -BuildSetupExe
           "RELEASE_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Publish GitHub Release
@@ -44,11 +88,23 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = "v$env:RELEASE_VERSION"
+          $setupExe = "dist/OfflineAnswer-Setup-$tag-win-x64.exe"
           $updateZip = "dist/OfflineAnswer-Update-$tag.zip"
           $manifest = "dist/update-manifest.json"
+          $notesFile = Join-Path $env:RUNNER_TEMP 'release-notes.md'
+          $notes = @"
+          ### 下载说明
+
+          - **首次安装（新用户）**：请下载运行 ``OfflineAnswer-Setup-$tag-win-x64.exe``（已内置推理引擎，不含本地模型；安装完成后可在软件内按需下载本地模型）。
+          - **已安装用户**：打开程序后将自动检测并更新到 $tag，无需手动下载。
+
+          > ``OfflineAnswer-Update-$tag.zip`` 与 ``update-manifest.json`` 供程序自动更新使用。
+          "@
+          [IO.File]::WriteAllText($notesFile, $notes, [Text.UTF8Encoding]::new($false))
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag $updateZip $manifest --clobber
+            gh release upload $tag $setupExe $updateZip $manifest --clobber
+            gh release edit $tag --notes-file $notesFile
           } else {
-            gh release create $tag $updateZip $manifest --title "OfflineAnswer $tag" --generate-notes
+            gh release create $tag $setupExe $updateZip $manifest --title "OfflineAnswer $tag" --notes-file $notesFile
           }
