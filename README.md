@@ -1,6 +1,6 @@
 # OfflineAnswer
 
-**OfflineAnswer（离线答题）** 是一款运行在 Windows 10 (22H2+) / Windows 11 x64 上的桌面托盘答题助手，基于 **.NET 8**、**Avalonia UI** 与本地 **llama.cpp** 推理引擎构建，支持划词、框选截图、离线资料库检索以及可选的在线 OpenAI 兼容服务。
+**OfflineAnswer** 是一款运行在 Windows 10 (22H2+) / Windows 11 x64 上的桌面托盘答题助手，基于 **.NET 8**、**Avalonia UI** 与本地 **llama.cpp** 推理引擎构建，支持划词、框选截图、离线资料库检索以及可选的在线 OpenAI 兼容服务。
 
 ## 核心特性
 
@@ -13,9 +13,11 @@
 
 ## 下载与安装
 
-1. 下载最新版 **`OfflineAnswer-Setup-vX.Y.Z-win-x64.exe`**：
-   - 🚀 **国内高速直链（推荐）**：[一键下载最新版安装包](https://dl.cyanhost.me/setup.exe)
-   - 🌐 **GitHub Releases**：前往 [Releases 页面](https://github.com/Cyan-7/OfflineAnswer/releases/latest) 下载（各版本正文内亦提供国内镜像直链）
+> 🚀 **[点击这里高速下载最新版安装包（Windows x64，自动同步最新版）](https://dl.cyanhost.me/setup.exe)**
+
+1. 下载并运行最新版 **`OfflineAnswer-Setup-vX.Y.Z-win-x64.exe`**：
+   - 🚀 **国内高速直链（推荐）**：[一键下载最新版安装包](https://dl.cyanhost.me/setup.exe)（无需点击 GitHub 底部慢速 Assets）
+   - 🌐 **GitHub Releases（备用）**：前往 [Releases 页面](https://github.com/Cyan-7/OfflineAnswer/releases/latest) 查看历史版本与更新说明
    - 安装包免管理员权限，默认安装到 `%LocalAppData%\Programs\OfflineAnswer`。
    - 已内置 `llama.cpp` 推理引擎，**不包含本地模型文件**，体积轻量。
 2. 启动后在系统托盘右键打开 **设置**：

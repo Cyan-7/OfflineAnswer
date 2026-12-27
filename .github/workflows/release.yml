@@ -97,7 +97,7 @@ jobs:
           ### 下载说明
 
           - **首次安装（新用户）**（已内置推理引擎，不含本地模型；安装完成后可在软件内按需下载本地模型）：
-            - 🚀 **国内高速下载（推荐）**：[OfflineAnswer-Setup-$tag-win-x64.exe](https://dl.cyanhost.me/download/$tag/OfflineAnswer-Setup-$tag-win-x64.exe)
+            - 🚀 **国内高速下载（推荐，无需点击下方慢速 Assets）**：[OfflineAnswer-Setup-$tag-win-x64.exe](https://dl.cyanhost.me/download/$tag/OfflineAnswer-Setup-$tag-win-x64.exe)
             - ⚡ **备用加速通道**：[OfflineAnswer-Setup-$tag-win-x64.exe (ghfast)](https://ghfast.top/https://github.com/$repo/releases/download/$tag/OfflineAnswer-Setup-$tag-win-x64.exe)
             - 🌐 **GitHub 原链**：点击下方 Assets 中的 ``OfflineAnswer-Setup-$tag-win-x64.exe``
           - **已安装用户**：打开程序后将自动检测并更新到 $tag，无需手动下载。
