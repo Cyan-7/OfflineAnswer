@@ -299,66 +299,79 @@ internal sealed record AppSettings
     private static void WriteDefaultConfig(Stream file, AppSettings settings)
     {
         var values = JsonSerializer.SerializeToElement(settings, JsonOptions);
-        using var writer = new Utf8JsonWriter(file, new JsonWriterOptions
+        var options = new JsonSerializerOptions(JsonOptions)
         {
-            Indented = true,
-            Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
-            SkipValidation = true
-        });
-        writer.WriteStartObject();
-        foreach (var property in values.EnumerateObject())
+            Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+        };
+        using var writer = new StreamWriter(file, new System.Text.UTF8Encoding(false), leaveOpen: true);
+        WriteObject(values, "", isModel: false);
+        writer.WriteLine();
+
+        void WriteObject(JsonElement value, string indent, bool isModel)
         {
-            string description = property.Name switch
+            writer.WriteLine("{");
+            string propertyIndent = indent + "  ";
+            bool first = true;
+            foreach (var property in value.EnumerateObject())
             {
-                "answer_hotkey" => "优先发送选中文字，按截图键框选即答。",
-                "screenshot_hotkey" => "框选松手即发送，拖拽时按 Esc 或右键取消。",
-                "online_mode" => "使用在线 OpenAI 兼容服务答题。密钥保存在 Windows 凭据管理器中。",
-                "online_base_url" => "OpenAI 兼容接口地址，例如 https://api.deepseek.com。",
-                "online_model" => "在线模型名称，例如 deepseek-flash。",
-                "online_vision" => "在线模型是否支持直接发送截图（默认关闭）。",
-                "allow_local_http" => "仅在明确使用本机回环 HTTP 接口时设为 true。",
-                "gpu_mode" => "本机推理加速模式：auto、gpu 或 cpu。",
-                "exit_hotkey" => "退出程序并关闭本地模型。",
-                "restart_hotkey" => "关闭本地模型并重新启动程序，重新读取本文件。",
-                "retrieval_enabled" => "设为 true 启用离线资料检索，false 关闭。",
-                "show_inference_dot" => "设为 true 显示推理时的右下角圆点，false 隐藏。",
-                "threads" => "CPU 推理线程数。0 为自动，手动可设 1 到 64。",
-                "active_model" => "当前使用的模型。从下方 models 列表复制 file 的值。",
-                "models" => "可选模型。name 为名称，file 为模型文件名，description 为说明，context_size 为上下文 token 上限。",
-                _ => string.Empty
-            };
-            if (property.NameEquals("models"))
-            {
-                writer.WriteCommentValue(description);
-                writer.WritePropertyName(property.Name);
-                writer.WriteStartArray();
-                foreach (JsonElement model in property.Value.EnumerateArray())
+                if (!first)
+                    writer.WriteLine(",");
+                first = false;
+                string description = isModel ? property.Name switch
                 {
-                    writer.WriteStartObject();
-                    foreach (JsonProperty modelProperty in model.EnumerateObject())
+                    "name" => "配置中使用的模型名称。",
+                    "file" => "相对于 .offlineanswer/model 的 GGUF 文件名。",
+                    "description" => "用于说明模型特点的文字。",
+                    "context_size" => "此模型使用的上下文 token 上限。",
+                    _ => string.Empty
+                } : property.Name switch
+                {
+                    "answer_hotkey" => "优先发送选中文字，按截图键框选即答。",
+                    "screenshot_hotkey" => "框选松手即发送，拖拽时按 Esc 或右键取消。",
+                    "online_mode" => "使用在线 OpenAI 兼容服务答题。密钥保存在 Windows 凭据管理器中。",
+                    "online_base_url" => "OpenAI 兼容接口地址，例如 https://api.deepseek.com。",
+                    "online_model" => "在线模型名称，例如 deepseek-flash。",
+                    "online_vision" => "在线模型是否支持直接发送截图（默认关闭）。",
+                    "allow_local_http" => "仅在明确使用本机回环 HTTP 接口时设为 true。",
+                    "gpu_mode" => "本机推理加速模式：auto、gpu 或 cpu。",
+                    "exit_hotkey" => "退出程序并关闭本地模型。",
+                    "restart_hotkey" => "关闭本地模型并重新启动程序，重新读取本文件。",
+                    "retrieval_enabled" => "设为 true 启用离线资料检索，false 关闭。",
+                    "show_inference_dot" => "设为 true 显示推理时的右下角圆点，false 隐藏。",
+                    "threads" => "CPU 推理线程数。0 为自动，手动可设 1 到 64。",
+                    "active_model" => "当前使用的模型。从下方 models 列表复制 file 的值。",
+                    "models" => "可选模型。name 为名称，file 为模型文件名，description 为说明，context_size 为上下文 token 上限。",
+                    _ => string.Empty
+                };
+                if (description.Length != 0)
+                    writer.WriteLine($"{propertyIndent}// {description}");
+                writer.Write($"{propertyIndent}{JsonSerializer.Serialize(property.Name, options)}: ");
+                if (!isModel && property.NameEquals("models") && property.Value.ValueKind == JsonValueKind.Array)
+                {
+                    writer.WriteLine("[");
+                    bool firstModel = true;
+                    foreach (JsonElement model in property.Value.EnumerateArray())
                     {
-                        string modelDescription = modelProperty.Name switch
-                        {
-                            "name" => "配置中使用的模型名称。",
-                            "file" => "相对于 .offlineanswer/model 的 GGUF 文件名。",
-                            "description" => "用于说明模型特点的文字。",
-                            "context_size" => "此模型使用的上下文 token 上限。",
-                            _ => string.Empty
-                        };
-                        if (modelDescription.Length != 0)
-                            writer.WriteCommentValue(modelDescription);
-                        modelProperty.WriteTo(writer);
+                        if (!firstModel)
+                            writer.WriteLine(",");
+                        firstModel = false;
+                        writer.Write(propertyIndent + "  ");
+                        WriteObject(model, propertyIndent + "  ", isModel: true);
                     }
-                    writer.WriteEndObject();
+                    if (!firstModel)
+                        writer.WriteLine();
+                    writer.Write(propertyIndent + "]");
                 }
-                writer.WriteEndArray();
-                continue;
+                else
+                {
+                    string json = JsonSerializer.Serialize(property.Value, options);
+                    writer.Write(json.Replace("\n", writer.NewLine + propertyIndent));
+                }
             }
-            if (description.Length != 0)
-                writer.WriteCommentValue(description);
-            property.WriteTo(writer);
+            if (!first)
+                writer.WriteLine();
+            writer.Write(indent + "}");
         }
-        writer.WriteEndObject();
     }
 
 }

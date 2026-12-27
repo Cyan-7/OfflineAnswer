@@ -6,6 +6,41 @@ using OfflineAnswer;
 using SkiaSharp;
 using System.Drawing;
 using System.Text;
+using System.Text.Json;
+
+if (args is ["--config-smoke"])
+{
+	string path = Path.Combine(Path.GetTempPath(), $"offlineanswer-config-{Guid.NewGuid():N}.json");
+	try
+	{
+		var defaults = AppSettings.Load(path);
+		var settings = defaults with
+		{
+			AnswerHotkey = "Ctrl+L",
+			AdditionalValues = new()
+			{
+				["custom"] = JsonSerializer.SerializeToElement(new { url = "https://example.com", items = new[] { 1, 2 } })
+			}
+		};
+		settings.Save(path);
+		string text = File.ReadAllText(path);
+		using var document = JsonDocument.Parse(text, new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip });
+		if (!text.Contains("\"answer_hotkey\": \"Ctrl+L\",") ||
+			!text.Contains("// 配置中使用的模型名称。") ||
+			document.RootElement.GetProperty("custom").GetProperty("url").GetString() != "https://example.com")
+			throw new Exception("Invalid generated JSONC");
+		var loaded = AppSettings.Load(path);
+		if (loaded.AnswerHotkey != settings.AnswerHotkey || loaded.Models.Length != settings.Models.Length ||
+			loaded.AdditionalValues?["custom"].GetProperty("items").GetArrayLength() != 2)
+			throw new Exception("Configuration round-trip failed");
+		Console.WriteLine("Config JSONC smoke passed.");
+	}
+	finally
+	{
+		File.Delete(path);
+	}
+	return;
+}
 
 if (args is ["--format-smoke"])
 {
