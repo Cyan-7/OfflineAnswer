@@ -13,8 +13,10 @@ internal sealed class AppController : IDisposable
 	private readonly IClassicDesktopStyleApplicationLifetime lifetime;
 	private readonly CancellationTokenSource shutdown = new();
 	private readonly LibraryIndexService indexService;
+	private readonly ModelManager modelManager;
 	private readonly ModelPicker picker;
 	private readonly AnswerWorkflow workflow;
+	private AutoUpdateService? autoUpdater;
 
 	private AppSettings settings;
 	private IAnswerProvider provider;
@@ -24,7 +26,10 @@ internal sealed class AppController : IDisposable
 	private SettingsWindow? settingsWindow;
 
 	private string status = "正在准备";
+	private string updateStatusText = "";
 	private string? unreadAlert;
+	private StagedUpdate? pendingUpdate;
+	private bool applyingUpdate;
 	private bool recording;
 	private bool capturing;
 	private bool busy;
@@ -32,14 +37,35 @@ internal sealed class AppController : IDisposable
 
 	internal bool RestartRequested { get; private set; }
 	internal string HardwareSummary => provider is LocalProvider local ? local.Model.CurrentPlan.Summary : "";
+	private bool CanApplyUpdateNow =>
+		!disposed
+		&& !applyingUpdate
+		&& !shutdown.IsCancellationRequested
+		&& !busy
+		&& !capturing
+		&& !recording
+		&& !modelManager.IsDownloading
+		&& settingsWindow is not { IsVisible: true };
 
-	internal AppController(AppSettings settings, IClassicDesktopStyleApplicationLifetime lifetime)
+	internal AppController(
+		AppSettings settings,
+		IClassicDesktopStyleApplicationLifetime lifetime,
+		bool disableAutoUpdate = false,
+		bool disableAutoModelDownload = false)
 	{
 		this.settings = settings;
 		this.lifetime = lifetime;
 		indexService = new LibraryIndexService(Path.Combine(AppLog.LaunchDirectory, "library"), AppLog.RuntimeDirectory);
 		indexService.SetEnabled(settings.RetrievalEnabled);
-		provider = CreateProvider(settings);
+		modelManager = new ModelManager(AppLog.RuntimeDirectory);
+		modelManager.StateChanged += OnModelTransferStateChanged;
+		modelManager.CatalogChanged += OnModelCatalogChanged;
+
+		bool startupModelMissing = !settings.OnlineMode
+			&& !File.Exists(AppSettings.ModelPath(AppLog.RuntimeDirectory, settings.ActiveModel));
+		provider = startupModelMissing
+			? CreateMissingModelProvider(settings)
+			: CreateProvider(settings);
 		picker = new(() => this.settings, () => busy || capturing || recording, choice => ApplySettings(choice, fromTrayQuickSwitch: true), Manage);
 		host = new Win32MessageHost(
 			settings,
@@ -61,7 +87,39 @@ internal sealed class AppController : IDisposable
 				EnsureBeadWindow();
 
 			AppLog.Write("后台工具已启动（Avalonia 11 + Skia）。");
-			_ = WarmUpAsync(provider, previousToDispose: null, settings, previousSettings: null, allowRollback: false);
+			UpdateStateStore.MarkHealthy(AppLog.RuntimeDirectory, AppVersion.CurrentText);
+			UpdateApplier.CleanupStaleTempDirs(AppLog.RuntimeDirectory);
+			if (UpdateConfig.ShouldRunAutoUpdate(disableAutoUpdate))
+			{
+				autoUpdater = new AutoUpdateService(
+					AppLog.RuntimeDirectory,
+					AppLog.LaunchDirectory,
+					OnUpdateReady,
+					OnUpdateStatusChanged);
+				autoUpdater.Start();
+			}
+
+			if (startupModelMissing)
+			{
+				bool anyLocalInstalled = settings.Models.Any(m => File.Exists(AppSettings.ModelPath(AppLog.RuntimeDirectory, m.File)));
+				if (!anyLocalInstalled && !disableAutoModelDownload && modelManager.FindSpec(settings.ActiveModel) is not null)
+				{
+					status = $"正在下载模型 {settings.ActiveModelProfile.Name}";
+					host.UpdateTrayTooltip($"离线答题 · {status}");
+					AppLog.Write($"未检测到本地模型，开始自动从国内镜像下载默认模型 {settings.ActiveModel}。");
+					_ = AutoInstallStartupModelAsync(settings.ActiveModel);
+				}
+				else
+				{
+					status = anyLocalInstalled ? "缺少本地模型" : "未安装本地模型";
+					host.UpdateTrayTooltip($"离线答题 · {status}");
+					AppLog.Write($"当前模型文件缺失：{settings.ActiveModel}");
+				}
+			}
+			else
+			{
+				_ = WarmUpAsync(provider, previousToDispose: null, settings, previousSettings: null, allowRollback: false);
+			}
 		}
 		catch
 		{
@@ -87,6 +145,13 @@ internal sealed class AppController : IDisposable
 		beadWindow = new OpticalBeadWindow();
 		beadWindow.Clicked += center => Dispatcher.UIThread.Post(() => ShowAnswerAt(center));
 	}
+
+	private IAnswerProvider CreateMissingModelProvider(AppSettings config) =>
+		new MissingLocalModelProvider(
+			config.ActiveModelProfile.Name,
+			() => modelManager.IsDownloading && string.Equals(modelManager.ActiveDownloadModelFile, config.ActiveModel, StringComparison.OrdinalIgnoreCase)
+				? $"正在下载模型 {config.ActiveModelProfile.Name}，完成后自动就绪。"
+				: $"尚未安装模型 {config.ActiveModelProfile.Name}，请在「设置 → 本机模型」中下载或切换至在线服务。");
 
 	private IAnswerProvider CreateProvider(AppSettings config) => config.OnlineMode
 		? new DeepSeekProvider(
@@ -198,10 +263,68 @@ internal sealed class AppController : IDisposable
 				host.AnswerBinding?.Label,
 				host.ScreenshotBinding?.Label,
 				host.RestartBinding?.Label,
-				host.ExitBinding?.Label));
+				host.ExitBinding?.Label),
+			() => FormatVersionSummary(),
+			modelManager,
+			UninstallModelAsync);
 		settingsWindow = window;
-		window.Closed += (_, _) => settingsWindow = null;
+		window.Closed += (_, _) =>
+		{
+			settingsWindow = null;
+			TryApplyPendingUpdate();
+		};
 		window.ShowAt(anchor);
+	}
+
+	private string FormatVersionSummary() =>
+		string.IsNullOrWhiteSpace(updateStatusText)
+			? $"版本 v{AppVersion.CurrentText}"
+			: $"版本 v{AppVersion.CurrentText} · {updateStatusText}";
+
+	private void OnUpdateStatusChanged(string message)
+	{
+		Dispatcher.UIThread.Post(() =>
+		{
+			if (disposed) return;
+			updateStatusText = message;
+		});
+	}
+
+	private void OnUpdateReady(StagedUpdate staged)
+	{
+		Dispatcher.UIThread.Post(() =>
+		{
+			if (disposed) return;
+			pendingUpdate = staged;
+			TryApplyPendingUpdate();
+		});
+	}
+
+	private void TryApplyPendingUpdate()
+	{
+		if (pendingUpdate is not { } staged || !CanApplyUpdateNow)
+			return;
+
+		string previousStatus = status;
+		applyingUpdate = true;
+		pendingUpdate = null;
+		status = "正在更新";
+		host.UpdateTrayTooltip("离线答题 · 正在更新");
+		trayMenu?.UpdateStatus(DisplayStatus);
+
+		try
+		{
+			UpdateApplier.LaunchApplyHelper(staged, AppLog.LaunchDirectory, AppVersion.CurrentText);
+			CloseApplication(restart: false);
+		}
+		catch (Exception error)
+		{
+			AppLog.Write($"启动自动更新安装进程失败：{error.Message}");
+			applyingUpdate = false;
+			status = previousStatus;
+			host.UpdateTrayTooltip("离线答题");
+			trayMenu?.UpdateStatus(DisplayStatus);
+		}
 	}
 
 	private void Manage(bool online, string? error = null)
@@ -242,7 +365,7 @@ internal sealed class AppController : IDisposable
 		}
 		else if (!File.Exists(AppSettings.ModelPath(AppLog.RuntimeDirectory, updated.ActiveModel)))
 		{
-			return $"找不到模型文件 {updated.ActiveModel}（应位于 .offlineanswer\\model 目录）。";
+			return $"尚未安装模型 {updated.ActiveModel}，请点击「下载」安装。";
 		}
 
 		bool hotkeysChanged = updated.AnswerHotkey != settings.AnswerHotkey
@@ -354,7 +477,11 @@ internal sealed class AppController : IDisposable
 			capturing = false;
 		}
 
-		if (bytes == null || bytes.Length == 0 || disposed || shutdown.IsCancellationRequested) return;
+		if (bytes == null || bytes.Length == 0 || disposed || shutdown.IsCancellationRequested)
+		{
+			Dispatcher.UIThread.Post(TryApplyPendingUpdate);
+			return;
+		}
 
 		var direct = new DirectScreenshotSource(bytes, foreground, NativeMethods.GetClipboardSequenceNumber());
 		var answerKey = host.AnswerBinding ?? screenshotBinding;
@@ -416,6 +543,7 @@ internal sealed class AppController : IDisposable
 			UpdateBeadAfterRun(failed);
 			busy = false;
 			if (!disposed) trayMenu?.UpdateStatus(DisplayStatus);
+			Dispatcher.UIThread.Post(TryApplyPendingUpdate);
 		}
 	}
 
@@ -516,6 +644,156 @@ internal sealed class AppController : IDisposable
 		}
 	}
 
+	private async Task AutoInstallStartupModelAsync(string modelFile)
+	{
+		try
+		{
+			bool ok = await modelManager.InstallModelAsync(modelFile, shutdown.Token).ConfigureAwait(false);
+			if (disposed || shutdown.IsCancellationRequested)
+				return;
+
+			if (!ok && !settings.OnlineMode && string.Equals(settings.ActiveModel, modelFile, StringComparison.OrdinalIgnoreCase))
+			{
+				Dispatcher.UIThread.Post(() =>
+				{
+					if (disposed) return;
+					status = "缺少本地模型";
+					host.UpdateTrayTooltip("离线答题 · 缺少本地模型");
+					trayMenu?.UpdateStatus(DisplayStatus);
+				});
+			}
+		}
+		finally
+		{
+			Dispatcher.UIThread.Post(TryApplyPendingUpdate);
+		}
+	}
+
+	private void OnModelTransferStateChanged(ModelTransferState state)
+	{
+		Dispatcher.UIThread.Post(() =>
+		{
+			if (disposed) return;
+
+			bool affectsActiveMissing = !settings.OnlineMode
+				&& string.Equals(settings.ActiveModel, state.ModelFile, StringComparison.OrdinalIgnoreCase)
+				&& !File.Exists(AppSettings.ModelPath(AppLog.RuntimeDirectory, settings.ActiveModel));
+
+			if (affectsActiveMissing)
+			{
+				status = state.Phase switch
+				{
+					ModelTransferPhase.Downloading => state.TotalBytes > 0
+						? $"正在下载模型（{Math.Clamp((int)(state.DownloadedBytes * 100 / state.TotalBytes), 0, 100)}%）"
+						: "正在下载模型",
+					ModelTransferPhase.Verifying => "正在校验模型",
+					_ => "缺少本地模型"
+				};
+				host.UpdateTrayTooltip(status == "缺少本地模型" ? "离线答题 · 缺少本地模型" : $"离线答题 · {status}");
+				trayMenu?.UpdateStatus(DisplayStatus);
+			}
+
+			if (state.Phase is ModelTransferPhase.Idle or ModelTransferPhase.Failed or ModelTransferPhase.Cancelled)
+				TryApplyPendingUpdate();
+		});
+	}
+
+	private void OnModelCatalogChanged()
+	{
+		Dispatcher.UIThread.Post(() =>
+		{
+			if (disposed) return;
+			picker.Refresh();
+			host.Rebind(settings, SupportsScreenshots(settings));
+			SyncHotkeysToWorkflow();
+
+			if (provider is MissingLocalModelProvider
+				&& !settings.OnlineMode
+				&& File.Exists(AppSettings.ModelPath(AppLog.RuntimeDirectory, settings.ActiveModel)))
+			{
+				IAnswerProvider previous = provider;
+				IAnswerProvider replacement = CreateProvider(settings);
+				provider = replacement;
+				workflow.Switch(new SelectionSource(host.Handle), provider);
+				status = "正在准备";
+				trayMenu?.UpdateStatus(DisplayStatus);
+				_ = WarmUpAsync(replacement, previous, settings, previousSettings: null, allowRollback: false);
+			}
+		});
+	}
+
+	private async Task<string?> UninstallModelAsync(string modelFile)
+	{
+		if (busy || capturing)
+			return "答题进行中，请稍后卸载。";
+
+		bool isActiveLocal = !settings.OnlineMode
+			&& string.Equals(settings.ActiveModel, modelFile, StringComparison.OrdinalIgnoreCase);
+
+		Func<Task>? releaseLock = null;
+		if (isActiveLocal)
+		{
+			releaseLock = async () =>
+			{
+				IAnswerProvider oldProvider = provider;
+				provider = CreateMissingModelProvider(settings);
+				workflow.Switch(new SelectionSource(host.Handle), provider);
+				await Task.Run(oldProvider.Dispose).ConfigureAwait(false);
+			};
+		}
+
+		string? error = await modelManager.UninstallModelAsync(modelFile, releaseLock).ConfigureAwait(false);
+		if (error is not null)
+		{
+			if (isActiveLocal && File.Exists(AppSettings.ModelPath(AppLog.RuntimeDirectory, modelFile)))
+			{
+				IAnswerProvider previous = provider;
+				IAnswerProvider restored = CreateProvider(settings);
+				provider = restored;
+				workflow.Switch(new SelectionSource(host.Handle), provider);
+				_ = WarmUpAsync(restored, previous, settings, previousSettings: null, allowRollback: false);
+			}
+			return error;
+		}
+
+		if (isActiveLocal && !disposed)
+		{
+			ModelEntry? fallback = settings.Models.FirstOrDefault(m =>
+				!string.Equals(m.File, modelFile, StringComparison.OrdinalIgnoreCase)
+				&& File.Exists(AppSettings.ModelPath(AppLog.RuntimeDirectory, m.File)));
+
+			if (fallback is not null)
+			{
+				AppSettings next = settings with { ActiveModel = fallback.File };
+				try { next.Save(AppSettings.ConfigPath); }
+				catch (Exception saveError) { AppLog.Write($"保存配置失败：{saveError.Message}"); }
+
+				IAnswerProvider previous = provider;
+				settings = next;
+				IAnswerProvider replacement = CreateProvider(next);
+				provider = replacement;
+				workflow.Switch(new SelectionSource(host.Handle), provider);
+				host.Rebind(next, SupportsScreenshots(next));
+				SyncHotkeysToWorkflow();
+				status = "正在准备";
+				picker.Refresh();
+				trayMenu?.UpdateStatus(DisplayStatus);
+				_ = WarmUpAsync(replacement, previous, next, previousSettings: null, allowRollback: false);
+			}
+			else
+			{
+				status = "未安装本地模型";
+				host.Rebind(settings, SupportsScreenshots(settings));
+				SyncHotkeysToWorkflow();
+				host.UpdateTrayTooltip("离线答题 · 未安装本地模型");
+				picker.Refresh();
+				trayMenu?.UpdateStatus(DisplayStatus);
+			}
+		}
+
+		return null;
+	}
+
 	private void CloseApplication(bool restart)
 	{
 		if (disposed || shutdown.IsCancellationRequested) return;
@@ -530,6 +808,10 @@ internal sealed class AppController : IDisposable
 		disposed = true;
 		shutdown.Cancel();
 		host.HotkeysChanged -= SyncHotkeysToWorkflow;
+		modelManager.StateChanged -= OnModelTransferStateChanged;
+		modelManager.CatalogChanged -= OnModelCatalogChanged;
+		autoUpdater?.Dispose();
+		modelManager.Dispose();
 		workflow.ClearAll();
 		provider.Dispose();
 		indexService.Dispose();
@@ -540,4 +822,13 @@ internal sealed class AppController : IDisposable
 		host.Dispose();
 		shutdown.Dispose();
 	}
+}
+
+internal sealed class MissingLocalModelProvider(string activeModelName, Func<string> getMessage) : IAnswerProvider
+{
+	public ProviderDescriptor Descriptor => new(IsOnline: false, ServiceName: "本机", Endpoint: "", ModelName: activeModelName);
+	public Task PrepareAsync(CancellationToken token) => Task.CompletedTask;
+	public Task<string> AnswerAsync(Question question, CancellationToken token) =>
+		throw new AnswerUnavailableException(getMessage());
+	public void Dispose() { }
 }

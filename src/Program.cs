@@ -24,6 +24,11 @@ internal static class Program
 	private static int Main(string[] args)
 	{
 		NativeMethods.SetErrorMode(32771u);
+		if (args.Length > 0 && args[0] == "--apply-update")
+			return UpdateApplier.RunApplyCommand(args);
+
+		bool disableAutoUpdate = args.Any(a => a.Equals("--no-update", StringComparison.OrdinalIgnoreCase));
+		bool disableAutoModelDownload = args.Any(a => a.Equals("--no-model-download", StringComparison.OrdinalIgnoreCase));
 		string baseDirectory = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
 		string runtimeExecutable = Path.Combine(baseDirectory, "OfflineAnswer.exe");
 		if (Path.GetFileName(baseDirectory).Equals(".offlineanswer", StringComparison.OrdinalIgnoreCase)
@@ -102,7 +107,7 @@ internal static class Program
 				Environment.SetEnvironmentVariable("TMP", fullName);
 			}
 			AppSettings settings = AppSettings.Load();
-			bool restartRequested = RunTray(settings);
+			bool restartRequested = RunTray(settings, disableAutoUpdate, disableAutoModelDownload);
 			if (restartRequested)
 			{
 				instanceMutex.ReleaseMutex();
@@ -123,7 +128,7 @@ internal static class Program
 		}
 	}
 
-	private static bool RunTray(AppSettings settings)
+	private static bool RunTray(AppSettings settings, bool disableAutoUpdate, bool disableAutoModelDownload)
 	{
 		var lifetime = new ClassicDesktopStyleApplicationLifetime
 		{
@@ -142,7 +147,7 @@ internal static class Program
 				})
 				.SetupWithLifetime(lifetime);
 
-			controller = new AppController(settings, lifetime);
+			controller = new AppController(settings, lifetime, disableAutoUpdate, disableAutoModelDownload);
 			lifetime.Start(Array.Empty<string>());
 			return controller.RestartRequested;
 		}

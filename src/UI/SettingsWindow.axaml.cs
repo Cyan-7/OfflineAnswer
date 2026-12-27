@@ -31,6 +31,9 @@ public sealed partial class SettingsWindow : Window
 	private readonly Func<AppSettings, string?> applySettings;
 	private readonly Func<string>? getHardwareSummary;
 	private readonly Func<HotkeyRegistrationState>? getRegisteredHotkeys;
+	private readonly Func<string>? getVersionSummary;
+	private readonly ModelManager? modelManager;
+	private readonly Func<string, Task<string?>>? uninstallModel;
 
 	private readonly Button[] navButtons;
 	private readonly TextBlock[] navLabels;
@@ -40,7 +43,9 @@ public sealed partial class SettingsWindow : Window
 	private readonly string[] values;
 	private readonly Button[] keyButtons;
 	private readonly TextBlock[] errors;
-	private readonly List<(Button Row, Control Tick)> modelRows = [];
+	private readonly List<ModelRowView> modelRows = [];
+	private string? pendingUninstallFile;
+	private bool uninstallInProgress;
 
 	private TextBlock? modeValueBlock;
 	private RotateTransform? modeChevronRotate;
@@ -72,7 +77,10 @@ public sealed partial class SettingsWindow : Window
 		Func<AppSettings, string?> applySettings,
 		ModelPicker picker,
 		Func<string>? getHardwareSummary = null,
-		Func<HotkeyRegistrationState>? getRegisteredHotkeys = null)
+		Func<HotkeyRegistrationState>? getRegisteredHotkeys = null,
+		Func<string>? getVersionSummary = null,
+		ModelManager? modelManager = null,
+		Func<string, Task<string?>>? uninstallModel = null)
 	{
 		originalSettings = settings;
 		draft = settings;
@@ -82,6 +90,9 @@ public sealed partial class SettingsWindow : Window
 		this.applySettings = applySettings;
 		this.getHardwareSummary = getHardwareSummary;
 		this.getRegisteredHotkeys = getRegisteredHotkeys;
+		this.getVersionSummary = getVersionSummary;
+		this.modelManager = modelManager;
+		this.uninstallModel = uninstallModel;
 
 		InitializeComponent();
 		if (Win32Platform.IsHighContrastEnabled() || !Win32Platform.IsTransparencyEnabled())
@@ -117,6 +128,7 @@ public sealed partial class SettingsWindow : Window
 		syncing = true;
 		Retrieval.IsChecked = draft.RetrievalEnabled;
 		Indicator.IsChecked = draft.ShowInferenceDot;
+		VersionSummaryText.Text = getVersionSummary?.Invoke() ?? $"版本 v{AppVersion.CurrentText}";
 		OnlineEnabledSwitch.IsChecked = draft.OnlineMode;
 		OnlineVisionSwitch.IsChecked = draft.OnlineVision;
 		AllowLocalHttpSwitch.IsChecked = draft.AllowLocalHttp;
@@ -193,6 +205,12 @@ public sealed partial class SettingsWindow : Window
 		for (int i = 0; i < draft.Models.Length; i++)
 			AddModel(i);
 
+		if (this.modelManager != null)
+		{
+			this.modelManager.StateChanged += OnModelTransferChanged;
+			this.modelManager.CatalogChanged += OnModelCatalogUpdated;
+		}
+
 		RefreshKeys();
 		UpdateThreadControls();
 		SyncDraftUI();
@@ -214,6 +232,7 @@ public sealed partial class SettingsWindow : Window
 			}
 			ConnectionDot.Fill = AppResources.Brush(this, connectionColorKey);
 			Feedback.Foreground = AppResources.Brush(this, feedbackIsError ? "OAError" : "OAPositive");
+			RefreshModelRows();
 		};
 		PositionChanged += (_, _) => modePopup?.Dismiss();
 
@@ -232,6 +251,11 @@ public sealed partial class SettingsWindow : Window
 			deactivateTimer?.Stop();
 			modePopup?.Dismiss();
 			NavHost.LayoutUpdated -= OnNavLayoutUpdated;
+			if (this.modelManager != null)
+			{
+				this.modelManager.StateChanged -= OnModelTransferChanged;
+				this.modelManager.CatalogChanged -= OnModelCatalogUpdated;
+			}
 			verifyCts?.Cancel();
 			verifyCts?.Dispose();
 			verifyCts = null;
@@ -511,6 +535,7 @@ public sealed partial class SettingsWindow : Window
 		if (activePage == index && !immediate) return;
 		modePopup?.Dismiss();
 		StopRecording();
+		pendingUninstallFile = null;
 		SetFeedback();
 		activePage = index;
 
@@ -560,6 +585,7 @@ public sealed partial class SettingsWindow : Window
 
 		for (int i = 0; i < modelRows.Count; i++)
 			modelRows[i].Tick.IsVisible = i == modelIndex && !draft.OnlineMode;
+		RefreshModelRows();
 
 		bool switchesMode = draft.OnlineMode != originalSettings.OnlineMode
 			|| (!draft.OnlineMode && !string.Equals(draft.ActiveModel, originalSettings.ActiveModel, StringComparison.OrdinalIgnoreCase));
@@ -685,19 +711,57 @@ public sealed partial class SettingsWindow : Window
 		}
 	}
 
+	private sealed record ModelRowView(
+		int Index,
+		ModelEntry Entry,
+		Button SelectButton,
+		Control Tick,
+		TextBlock StatusText,
+		StackPanel ActionPanel,
+		Border ProgressTrack,
+		Border ProgressFill);
+
+	private void OnModelTransferChanged(ModelTransferState state)
+	{
+		Dispatcher.UIThread.Post(() =>
+		{
+			if (!IsVisible && !IsLoaded)
+				return;
+			RefreshModelRows();
+			if (state.Phase == ModelTransferPhase.Failed && !string.IsNullOrWhiteSpace(state.ErrorMessage))
+				SetFeedback(state.ErrorMessage, isError: true);
+		});
+	}
+
+	private void OnModelCatalogUpdated()
+	{
+		Dispatcher.UIThread.Post(() =>
+		{
+			var live = picker.Current;
+			if (!draft.OnlineMode && !live.OnlineMode
+				&& !string.Equals(draft.ActiveModel, live.ActiveModel, StringComparison.OrdinalIgnoreCase)
+				&& !File.Exists(AppSettings.ModelPath(AppLog.RuntimeDirectory, draft.ActiveModel)))
+			{
+				draft = draft with { ActiveModel = live.ActiveModel };
+				modelIndex = Array.FindIndex(draft.Models, m => m.File.Equals(draft.ActiveModel, StringComparison.OrdinalIgnoreCase));
+			}
+			RefreshModelRows();
+		});
+	}
+
 	private void AddModel(int index)
 	{
 		var entry = draft.Models[index];
 		if (index > 0)
 			ModelRows.Children.Add(new Border { Classes = { "Sep" }, Margin = default });
 
-		bool exists = File.Exists(AppSettings.ModelPath(AppLog.RuntimeDirectory, entry.File));
-		var rowGrid = new Grid
-		{
-			ColumnDefinitions = new ColumnDefinitions("*,Auto,20"),
-			ColumnSpacing = 8,
-			Margin = new Thickness(16, 0)
-		};
+		var rowCorner = draft.Models.Length == 1
+			? new CornerRadius(9)
+			: index == 0
+				? new CornerRadius(9, 9, 0, 0)
+				: index == draft.Models.Length - 1
+					? new CornerRadius(0, 0, 9, 9)
+					: new CornerRadius(0);
 
 		var nameBlock = new TextBlock
 		{
@@ -724,63 +788,53 @@ public sealed partial class SettingsWindow : Window
 		}
 
 		var labelPanel = new ModelRowLabelPanel(nameBlock, descBlock);
-		Grid.SetColumn(labelPanel, 0);
-		rowGrid.Children.Add(labelPanel);
-
-		if (!exists)
+		var statusText = new TextBlock
 		{
-			var missingBlock = new TextBlock
-			{
-				Text = "缺少文件",
-				FontSize = 12,
-				TextWrapping = TextWrapping.NoWrap,
-				VerticalAlignment = VerticalAlignment.Center
-			};
-			AppResources.BindBrush(missingBlock, TextBlock.ForegroundProperty, "OAError");
-			Grid.SetColumn(missingBlock, 1);
-			rowGrid.Children.Add(missingBlock);
-		}
+			FontSize = 12,
+			TextWrapping = TextWrapping.NoWrap,
+			VerticalAlignment = VerticalAlignment.Center,
+			IsVisible = false
+		};
+		AppResources.BindBrush(statusText, TextBlock.ForegroundProperty, "OAMuted");
 
 		var tick = Icons.Tick("OAAccentText");
 		tick.HorizontalAlignment = HorizontalAlignment.Right;
 		tick.VerticalAlignment = VerticalAlignment.Center;
 		tick.IsVisible = index == modelIndex && !draft.OnlineMode;
+
+		var selectGrid = new Grid
+		{
+			ColumnDefinitions = new ColumnDefinitions("*,Auto,20"),
+			ColumnSpacing = 8,
+			Margin = new Thickness(16, 0, 8, 0)
+		};
+		Grid.SetColumn(labelPanel, 0);
+		selectGrid.Children.Add(labelPanel);
+		Grid.SetColumn(statusText, 1);
+		selectGrid.Children.Add(statusText);
 		Grid.SetColumn(tick, 2);
-		rowGrid.Children.Add(tick);
+		selectGrid.Children.Add(tick);
 
-		var rowCorner = draft.Models.Length == 1
-			? new CornerRadius(9)
-			: index == 0
-				? new CornerRadius(9, 9, 0, 0)
-				: index == draft.Models.Length - 1
-					? new CornerRadius(0, 0, 9, 9)
-					: new CornerRadius(0);
-
-		var button = new Button
+		var selectButton = new Button
 		{
 			Classes = { "MenuRow" },
 			MinHeight = 44,
 			Height = 44,
 			// A full-bleed list row must not inherit Fluent's pressed scale.
 			RenderTransform = null,
-			CornerRadius = rowCorner,
+			CornerRadius = new CornerRadius(rowCorner.TopLeft, 0, 0, rowCorner.BottomLeft),
 			Padding = new Thickness(0),
-			Content = rowGrid
+			Content = selectGrid
 		};
 
-		string fullTip = entry.Name;
-		if (!string.IsNullOrWhiteSpace(entry.Description))
-			fullTip += $"（{entry.Description}）";
-		if (!exists)
-			fullTip += " · 缺少文件";
-		ToolTip.SetTip(button, fullTip);
-		AutomationProperties.SetName(button, $"本机模型 {fullTip}");
-
-		button.Click += (_, _) =>
+		selectButton.Click += (_, _) =>
 		{
+			pendingUninstallFile = null;
+			bool exists = File.Exists(AppSettings.ModelPath(AppLog.RuntimeDirectory, entry.File));
 			if (!exists)
 			{
-				SetFeedback($"缺少模型文件 {entry.File}。", isError: true);
+				SetFeedback($"尚未安装模型 {entry.File}，请点击「下载」安装。", isError: true);
+				RefreshModelRows();
 				return;
 			}
 			confirmedConflictOverwrite = false;
@@ -789,8 +843,231 @@ public sealed partial class SettingsWindow : Window
 			draft = draft with { OnlineMode = false, ActiveModel = entry.File };
 			SyncDraftUI();
 		};
-		modelRows.Add((button, tick));
-		ModelRows.Children.Add(button);
+
+		var actionPanel = new StackPanel
+		{
+			Orientation = Orientation.Horizontal,
+			Spacing = 4,
+			VerticalAlignment = VerticalAlignment.Center,
+			Margin = new Thickness(0, 0, 12, 0)
+		};
+
+		var progressTrack = new Border
+		{
+			Height = 2,
+			VerticalAlignment = VerticalAlignment.Bottom,
+			HorizontalAlignment = HorizontalAlignment.Stretch,
+			IsHitTestVisible = false,
+			IsVisible = false
+		};
+		AppResources.BindBrush(progressTrack, Border.BackgroundProperty, "OAKeyFill");
+
+		var progressFill = new Border
+		{
+			Height = 2,
+			HorizontalAlignment = HorizontalAlignment.Left,
+			Width = 0
+		};
+		AppResources.BindBrush(progressFill, Border.BackgroundProperty, "OAAccent");
+		progressTrack.Child = progressFill;
+
+		var rowContainer = new Grid
+		{
+			ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+			MinHeight = 44
+		};
+		Grid.SetColumn(selectButton, 0);
+		rowContainer.Children.Add(selectButton);
+		Grid.SetColumn(actionPanel, 1);
+		rowContainer.Children.Add(actionPanel);
+		Grid.SetColumnSpan(progressTrack, 2);
+		rowContainer.Children.Add(progressTrack);
+
+		modelRows.Add(new ModelRowView(index, entry, selectButton, tick, statusText, actionPanel, progressTrack, progressFill));
+		ModelRows.Children.Add(rowContainer);
+	}
+
+	private void RefreshModelRows()
+	{
+		foreach (ModelRowView row in modelRows)
+		{
+			ModelEntry entry = row.Entry;
+			ModelPackageSpec? spec = modelManager?.FindSpec(entry.File) ?? ModelCatalog.FindByModelFile(entry.File);
+			ModelFileStatus status = modelManager?.GetStatus(entry.File)
+				?? ModelCatalog.GetInstallStatus(AppLog.RuntimeDirectory, entry.File, spec);
+			ModelTransferState? transfer = modelManager?.GetTransferState(entry.File);
+
+			bool isDownloading = transfer is { Phase: ModelTransferPhase.Downloading };
+			bool isVerifying = transfer is { Phase: ModelTransferPhase.Verifying };
+			bool isTransferActive = isDownloading || isVerifying;
+			bool needsVision = spec?.VisionProjector is not null && status.WeightsInstalled && !status.VisionInstalled;
+			bool isPendingUninstall = string.Equals(pendingUninstallFile, entry.File, StringComparison.OrdinalIgnoreCase);
+
+			if (isVerifying)
+			{
+				row.StatusText.Text = "校验中…";
+				row.StatusText.Foreground = AppResources.Brush(this, "OAAccentText");
+				row.StatusText.IsVisible = true;
+			}
+			else if (isDownloading && transfer is not null)
+			{
+				int pct = transfer.TotalBytes > 0
+					? (int)Math.Clamp(transfer.DownloadedBytes * 100 / transfer.TotalBytes, 0, 100)
+					: 0;
+				string speed = transfer.BytesPerSecond > 0 ? $" · {ModelCatalog.FormatSpeed(transfer.BytesPerSecond)}" : "";
+				row.StatusText.Text = $"{pct}%{speed}";
+				row.StatusText.Foreground = AppResources.Brush(this, "OAAccentText");
+				row.StatusText.IsVisible = true;
+			}
+			else if (!status.WeightsInstalled)
+			{
+				if (status.HasPartialDownload && spec is not null && spec.TotalBytes > 0)
+				{
+					int pct = (int)Math.Clamp(status.PartialBytes * 100 / spec.TotalBytes, 0, 100);
+					row.StatusText.Text = $"已暂停 {pct}%";
+					row.StatusText.Foreground = AppResources.Brush(this, "OAWarning");
+				}
+				else
+				{
+					row.StatusText.Text = spec is null ? "缺少文件" : "未安装";
+					row.StatusText.Foreground = AppResources.Brush(this, spec is null ? "OAError" : "OAMuted");
+				}
+				row.StatusText.IsVisible = true;
+			}
+			else if (needsVision)
+			{
+				row.StatusText.Text = "无截图识别";
+				row.StatusText.Foreground = AppResources.Brush(this, "OAWarning");
+				row.StatusText.IsVisible = true;
+			}
+			else
+			{
+				row.StatusText.Text = "";
+				row.StatusText.IsVisible = false;
+			}
+
+			if (isTransferActive && transfer is not null && transfer.TotalBytes > 0)
+			{
+				double ratio = Math.Clamp((double)transfer.DownloadedBytes / transfer.TotalBytes, 0.0, 1.0);
+				double trackWidth = row.ProgressTrack.Bounds.Width > 0 ? row.ProgressTrack.Bounds.Width : 440;
+				row.ProgressFill.Width = trackWidth * ratio;
+				row.ProgressTrack.IsVisible = true;
+			}
+			else
+			{
+				row.ProgressTrack.IsVisible = false;
+			}
+
+			row.Tick.IsVisible = row.Index == modelIndex && !draft.OnlineMode && status.WeightsInstalled;
+
+			string fullTip = entry.Name;
+			if (!string.IsNullOrWhiteSpace(entry.Description))
+				fullTip += $"（{entry.Description}）";
+			if (!status.WeightsInstalled)
+				fullTip += " · 未安装";
+			ToolTip.SetTip(row.SelectButton, fullTip);
+			AutomationProperties.SetName(row.SelectButton, $"本机模型 {fullTip}");
+
+			row.ActionPanel.Children.Clear();
+			if (modelManager is null && uninstallModel is null)
+				continue;
+
+			if (isPendingUninstall)
+			{
+				var cancelBtn = CreateRowActionButton("取消", "OAMuted", () =>
+				{
+					pendingUninstallFile = null;
+					RefreshModelRows();
+				});
+				cancelBtn.IsEnabled = !uninstallInProgress;
+				var confirmBtn = CreateRowActionButton("确认卸载", "OAError", async () =>
+				{
+					if (uninstallModel is null || uninstallInProgress) return;
+					uninstallInProgress = true;
+					RefreshModelRows();
+					try
+					{
+						string? err = await uninstallModel(entry.File);
+						pendingUninstallFile = null;
+						if (err is not null)
+							SetFeedback(err, isError: true);
+						else
+							SetFeedback($"已卸载 {entry.Name}。", isError: false);
+					}
+					finally
+					{
+						uninstallInProgress = false;
+						RefreshModelRows();
+					}
+				});
+				confirmBtn.IsEnabled = !uninstallInProgress;
+				row.ActionPanel.Children.Add(cancelBtn);
+				row.ActionPanel.Children.Add(confirmBtn);
+			}
+			else if (isTransferActive && modelManager is not null)
+			{
+				var cancelDownloadBtn = CreateRowActionButton("取消", "OAAccentText", () =>
+				{
+					modelManager.CancelDownload(entry.File);
+					RefreshModelRows();
+				});
+				row.ActionPanel.Children.Add(cancelDownloadBtn);
+			}
+			else if (!status.WeightsInstalled && spec is not null && modelManager is not null)
+			{
+				string label = status.HasPartialDownload ? "继续" : "下载";
+				var downloadBtn = CreateRowActionButton(label, "OAAccentText", () =>
+				{
+					SetFeedback();
+					_ = modelManager.InstallModelAsync(entry.File);
+					RefreshModelRows();
+				});
+				downloadBtn.IsEnabled = !modelManager.IsDownloading;
+				row.ActionPanel.Children.Add(downloadBtn);
+			}
+			else if (status.WeightsInstalled)
+			{
+				if (needsVision && modelManager is not null)
+				{
+					var repairBtn = CreateRowActionButton("补齐视觉", "OAAccentText", () =>
+					{
+						SetFeedback();
+						_ = modelManager.InstallModelAsync(entry.File);
+						RefreshModelRows();
+					});
+					repairBtn.IsEnabled = !modelManager.IsDownloading;
+					row.ActionPanel.Children.Add(repairBtn);
+				}
+				if (uninstallModel is not null)
+				{
+					var uninstallBtn = CreateRowActionButton("卸载", "OAMuted", () =>
+					{
+						pendingUninstallFile = entry.File;
+						SetFeedback();
+						RefreshModelRows();
+					});
+					uninstallBtn.IsEnabled = !uninstallInProgress;
+					row.ActionPanel.Children.Add(uninstallBtn);
+				}
+			}
+		}
+	}
+
+	private Button CreateRowActionButton(string text, string foregroundKey, Action onClick)
+	{
+		var button = new Button
+		{
+			Classes = { "Ghost" },
+			Content = text,
+			Height = 28,
+			Padding = new Thickness(8, 0),
+			FontSize = 12,
+			VerticalAlignment = VerticalAlignment.Center
+		};
+		AppResources.BindBrush(button, Button.ForegroundProperty, foregroundKey);
+		AutomationProperties.SetName(button, text);
+		button.Click += (_, _) => onClick();
+		return button;
 	}
 
 	private sealed class ModelRowLabelPanel : Panel

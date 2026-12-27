@@ -42,6 +42,18 @@ if (args is ["--config-smoke"])
 	return;
 }
 
+if (args is ["--model-smoke"])
+{
+	await ModelManagerTests.RunAsync();
+	return;
+}
+
+if (args is ["--update-smoke"])
+{
+	await UpdateTests.RunAsync();
+	return;
+}
+
 if (args is ["--popup-smoke"])
 {
 	PopupTests.Run();
@@ -402,7 +414,13 @@ RunModelFreeSelfTests();
 // 11. UI handoff pure logic: SideSubmenuBounds, DropdownBounds, AnswerTextFormatter, MergeDraft, ModelPicker.BuildOptions.
 RunUiHandoffTests();
 
-Console.WriteLine("ALL REGRESSION TESTS PASSED: placement, side/dropdown placement, hardware, chunking, workflow safety, cross-target rerun, image byte caps, streaming coalescing benchmark, spring physics, OCR cache keys, budget trimming, rapid index toggle, log redaction, endpoint credentials, strict URLs, SSE completion, code formatter, draft merge, model options, rich text, clipboard fidelity, recovery, and local data checks.");
+// 12. Auto-update system: version, mirror fallback, manifest/signature, zip verifier, state store, slow-speed switch, swap/rollback.
+await UpdateTests.RunAsync();
+
+// 13. Local model mirror manager: catalog, Range resume, slow-speed switch, cancel/resume, disk guard, lock-safe uninstall.
+await ModelManagerTests.RunAsync();
+
+Console.WriteLine("ALL REGRESSION TESTS PASSED: placement, side/dropdown placement, hardware, chunking, workflow safety, cross-target rerun, image byte caps, streaming coalescing benchmark, spring physics, OCR cache keys, budget trimming, rapid index toggle, log redaction, endpoint credentials, strict URLs, SSE completion, code formatter, draft merge, model options, rich text, clipboard fidelity, recovery, local data checks, auto-update, and model manager.");
 
 static void RunUiHandoffTests()
 {

@@ -91,6 +91,7 @@
               </Grid>
             </StackPanel>
           </Border>
+          <TextBlock x:Name="VersionSummaryText" Classes="Detail" Margin="16,-6,0,0" />
         </StackPanel>
 
         <!-- Keys -->

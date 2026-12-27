@@ -174,7 +174,8 @@ public sealed partial class TrayMenuWindow : Window
 		{
 			"已就绪" => "OAPositive",
 			"正在答题" or "正在准备" => "OAAccent",
-			"截图键不可用" or "未复制 · 剪贴板已更新" or "截图未启用" => "OAWarning",
+			_ when status.StartsWith("正在更新") || status.StartsWith("正在下载") || status.StartsWith("正在校验") => "OAAccent",
+			"截图键不可用" or "未复制 · 剪贴板已更新" or "截图未启用" or "缺少本地模型" or "未安装本地模型" => "OAWarning",
 			"启动失败" or "答题失败" or "复制失败" or "截图失败" => "OAError",
 			_ when status.StartsWith("切换失败") => "OAWarning",
 			_ => "OAMuted"
