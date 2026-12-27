@@ -77,7 +77,7 @@ public sealed partial class AnswerWindow : Window
 		workflow.Changed += OnWorkflowChanged;
 		workflow.PublishLiveText = false;
 		ActualThemeVariantChanged += (_, _) => UpdateStatusIndicator(workflow.View);
-		PositionChanged += (_, _) => DismissPopup(immediate: true, returnFocus: false);
+		PositionChanged += (_, _) => activePopup?.Dismiss();
 
 		Scroll.ScrollChanged += (_, _) => UpdateScrollRules();
 
@@ -94,7 +94,7 @@ public sealed partial class AnswerWindow : Window
 		{
 			if (closing) return;
 			e.Cancel = true;
-			DismissPopup(immediate: true, returnFocus: false);
+			activePopup?.Dismiss();
 			workflow.PublishLiveText = false;
 			Hide();
 		};
@@ -147,7 +147,7 @@ public sealed partial class AnswerWindow : Window
 			bool popupActive = activePopup is { IsVisible: true, IsPopupClosing: false, IsActive: true };
 			if (!IsActive && !popupActive)
 			{
-				DismissPopup(immediate: true, returnFocus: false);
+				activePopup?.Dismiss();
 				lastPress = Win32Platform.CursorPosition;
 				dismissed = Environment.TickCount64;
 				workflow.PublishLiveText = false;
@@ -162,7 +162,7 @@ public sealed partial class AnswerWindow : Window
 		if (activePopup is not { IsPopupClosing: false }) return;
 		if (activePopupTrigger != null && e.Source is Visual src && IsVisualDescendant(src, activePopupTrigger))
 			return;
-		DismissPopup(immediate: false, returnFocus: false);
+		activePopup?.Dismiss();
 		e.Handled = true;
 	}
 
@@ -174,24 +174,6 @@ public sealed partial class AnswerWindow : Window
 				return true;
 		}
 		return false;
-	}
-
-	private void DismissPopup(bool immediate, bool returnFocus)
-	{
-		if (activePopup is not { } open) return;
-		activePopup = null;
-		activePopupTrigger = null;
-		picker.UntrackPopup(open);
-		Mode.Classes.Remove("expanded");
-		if (immediate)
-		{
-			open.ForceCloseImmediate();
-			if (modeChevronRotate != null) modeChevronRotate.Angle = 0;
-		}
-		else
-		{
-			open.Dismiss(returnFocus ? PopupCloseReason.Escape : PopupCloseReason.Outside, immediate: false);
-		}
 	}
 
 	private void OnModeChanged()
@@ -221,7 +203,7 @@ public sealed partial class AnswerWindow : Window
 	{
 		if (IsVisible)
 		{
-			DismissPopup(immediate: true, returnFocus: false);
+			activePopup?.Dismiss();
 			workflow.PublishLiveText = false;
 			Hide();
 			return;
@@ -361,7 +343,7 @@ public sealed partial class AnswerWindow : Window
 	{
 		if (IsVisible)
 		{
-			DismissPopup(immediate: true, returnFocus: false);
+			activePopup?.Dismiss();
 			workflow.PublishLiveText = false;
 			Hide();
 		}
@@ -834,7 +816,7 @@ public sealed partial class AnswerWindow : Window
 	{
 		if (activePopup != null)
 		{
-			DismissPopup(immediate: false, returnFocus: openedByKeyboard);
+			activePopup.Dismiss(openedByKeyboard ? PopupCloseReason.Escape : PopupCloseReason.Outside);
 			return;
 		}
 
@@ -940,7 +922,7 @@ public sealed partial class AnswerWindow : Window
 	{
 		if (activePopup != null)
 		{
-			DismissPopup(immediate: true, returnFocus: openedByKeyboard);
+			activePopup.Dismiss(openedByKeyboard ? PopupCloseReason.Escape : PopupCloseReason.Outside);
 			return;
 		}
 
@@ -1078,7 +1060,7 @@ public sealed partial class AnswerWindow : Window
 
 	private void OnOpenSettings(object? sender, RoutedEventArgs e)
 	{
-		DismissPopup(immediate: true, returnFocus: false);
+		activePopup?.Dismiss();
 		workflow.PublishLiveText = false;
 		Hide();
 		openSettings?.Invoke();
@@ -1090,7 +1072,7 @@ public sealed partial class AnswerWindow : Window
 		{
 			e.Handled = true;
 			if (activePopup != null)
-				DismissPopup(immediate: true, returnFocus: true);
+				activePopup.Dismiss(PopupCloseReason.Escape);
 			else
 			{
 				workflow.PublishLiveText = false;
@@ -1135,7 +1117,7 @@ public sealed partial class AnswerWindow : Window
 	{
 		if (!e.GetCurrentPoint(TitleGrip).Properties.IsLeftButtonPressed) return;
 		if (e.Source is Control c && (c is Button || c.Parent is Button)) return;
-		DismissPopup(immediate: true, returnFocus: false);
+		activePopup?.Dismiss();
 		dragging = true;
 		dragCursorStart = Win32Platform.CursorPosition;
 		dragWindowStart = Position;
@@ -1165,7 +1147,7 @@ public sealed partial class AnswerWindow : Window
 	{
 		closing = true;
 		deactivateTimer?.Stop();
-		DismissPopup(immediate: true, returnFocus: false);
+		activePopup?.Dismiss();
 		if (wndProcHook != null)
 		{
 			Win32Properties.RemoveWndProcHookCallback(this, wndProcHook);

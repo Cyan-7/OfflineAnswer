@@ -215,7 +215,7 @@ public sealed partial class SettingsWindow : Window
 			ConnectionDot.Fill = AppResources.Brush(this, connectionColorKey);
 			Feedback.Foreground = AppResources.Brush(this, feedbackIsError ? "OAError" : "OAPositive");
 		};
-		PositionChanged += (_, _) => DismissModePopup(immediate: true, returnFocus: false);
+		PositionChanged += (_, _) => modePopup?.Dismiss();
 
 		TitleGrip.PointerPressed += BeginDrag;
 
@@ -230,7 +230,7 @@ public sealed partial class SettingsWindow : Window
 		Closed += (_, _) =>
 		{
 			deactivateTimer?.Stop();
-			DismissModePopup(immediate: true, returnFocus: false);
+			modePopup?.Dismiss();
 			NavHost.LayoutUpdated -= OnNavLayoutUpdated;
 			verifyCts?.Cancel();
 			verifyCts?.Dispose();
@@ -294,7 +294,7 @@ public sealed partial class SettingsWindow : Window
 			deactivateTimer?.Stop();
 			bool popupActive = modePopup is { IsVisible: true, IsPopupClosing: false, IsActive: true };
 			if (!IsActive && !popupActive)
-				DismissModePopup(immediate: true, returnFocus: false);
+				modePopup?.Dismiss();
 		};
 		deactivateTimer.Start();
 	}
@@ -304,7 +304,7 @@ public sealed partial class SettingsWindow : Window
 		if (modePopup is not { IsPopupClosing: false }) return;
 		if (e.Source is Visual src && IsVisualDescendant(src, ModePicker))
 			return;
-		DismissModePopup(immediate: false, returnFocus: false);
+		modePopup?.Dismiss();
 		e.Handled = true;
 	}
 
@@ -316,23 +316,6 @@ public sealed partial class SettingsWindow : Window
 				return true;
 		}
 		return false;
-	}
-
-	private void DismissModePopup(bool immediate, bool returnFocus)
-	{
-		if (modePopup is not { } open) return;
-		modePopup = null;
-		picker.UntrackPopup(open);
-		ModePicker.Classes.Remove("expanded");
-		if (immediate)
-		{
-			open.ForceCloseImmediate();
-			if (modeChevronRotate != null) modeChevronRotate.Angle = 0;
-		}
-		else
-		{
-			open.Dismiss(returnFocus ? PopupCloseReason.Escape : PopupCloseReason.Outside, immediate: false);
-		}
 	}
 
 	internal void ShowAt(Rectangle menu)
@@ -374,7 +357,7 @@ public sealed partial class SettingsWindow : Window
 	{
 		if (modePopup != null)
 		{
-			DismissModePopup(immediate: false, returnFocus: openedByKeyboard);
+			modePopup.Dismiss(openedByKeyboard ? PopupCloseReason.Escape : PopupCloseReason.Outside);
 			return;
 		}
 
@@ -526,7 +509,7 @@ public sealed partial class SettingsWindow : Window
 	private void SelectPage(int index, bool immediate = false)
 	{
 		if (activePage == index && !immediate) return;
-		DismissModePopup(immediate: true, returnFocus: false);
+		modePopup?.Dismiss();
 		StopRecording();
 		SetFeedback();
 		activePage = index;
@@ -987,7 +970,7 @@ public sealed partial class SettingsWindow : Window
 			{
 				e.Handled = true;
 				if (modePopup != null)
-					DismissModePopup(immediate: true, returnFocus: true);
+					modePopup.Dismiss(PopupCloseReason.Escape);
 				else
 					Close();
 			}
@@ -1070,7 +1053,7 @@ public sealed partial class SettingsWindow : Window
 
 	private void OnSave(object? sender, RoutedEventArgs e)
 	{
-		DismissModePopup(immediate: true, returnFocus: false);
+		modePopup?.Dismiss();
 		StopRecording();
 		SetFeedback();
 
@@ -1177,7 +1160,7 @@ public sealed partial class SettingsWindow : Window
 	private void BeginDrag(object? sender, PointerPressedEventArgs e)
 	{
 		if (!e.GetCurrentPoint(TitleGrip).Properties.IsLeftButtonPressed) return;
-		DismissModePopup(immediate: true, returnFocus: false);
+		modePopup?.Dismiss();
 		BeginMoveDrag(e);
 	}
 }

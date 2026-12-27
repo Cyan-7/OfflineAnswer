@@ -68,7 +68,7 @@ public sealed partial class TrayMenuWindow : Window
 
 	internal void ShowAt(System.Drawing.Point anchor, string status)
 	{
-		HideSubmenu(immediate: true, returnFocus: false);
+		submenu?.Dismiss();
 		ExitSameFrameModels(focusModels: false);
 
 		lastAnchor = anchor;
@@ -119,19 +119,9 @@ public sealed partial class TrayMenuWindow : Window
 	private void HideAll()
 	{
 		deactivateTimer?.Stop();
-		HideSubmenu(immediate: true, returnFocus: false);
+		submenu?.Dismiss();
 		ExitSameFrameModels(focusModels: false);
 		if (IsVisible) Hide();
-	}
-
-	private void HideSubmenu(bool immediate, bool returnFocus)
-	{
-		if (submenu is not { } open) return;
-		submenu = null;
-		picker.UntrackPopup(open);
-		Models.Classes.Remove("expanded");
-		if (immediate) open.ForceCloseImmediate();
-		else open.Dismiss(returnFocus ? PopupCloseReason.Escape : PopupCloseReason.Outside, immediate: false);
 	}
 
 	private Rectangle GetActualWindowBounds(out double scale)
@@ -155,7 +145,7 @@ public sealed partial class TrayMenuWindow : Window
 					return;
 			}
 		}
-		HideSubmenu(immediate: false, returnFocus: false);
+		submenu?.Dismiss();
 		e.Handled = true;
 	}
 
@@ -201,7 +191,7 @@ public sealed partial class TrayMenuWindow : Window
 	{
 		if (submenu != null)
 		{
-			HideSubmenu(immediate: false, returnFocus: openedByKeyboard);
+			submenu.Dismiss(openedByKeyboard ? PopupCloseReason.Escape : PopupCloseReason.Outside);
 			return;
 		}
 
@@ -406,7 +396,7 @@ public sealed partial class TrayMenuWindow : Window
 		{
 			e.Handled = true;
 			if (submenu != null)
-				HideSubmenu(immediate: true, returnFocus: true);
+				submenu.Dismiss(PopupCloseReason.Escape);
 			else
 				HideAll();
 			return;
@@ -461,7 +451,7 @@ public sealed partial class TrayMenuWindow : Window
 	{
 		closing = true;
 		deactivateTimer?.Stop();
-		HideSubmenu(immediate: true, returnFocus: false);
+		submenu?.Dismiss();
 		picker.Changed -= UpdateModeSummary;
 		Close();
 	}

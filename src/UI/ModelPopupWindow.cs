@@ -6,7 +6,6 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
-using Avalonia.Platform;
 using Avalonia.Threading;
 
 namespace OfflineAnswer;
@@ -378,13 +377,8 @@ internal static class ModelMenuContent
 // The backdrop occupies exactly the menu rect. Its external shadow is click-through.
 internal sealed class ModelPopupWindow : Window
 {
-	private const int WmNcHitTest = 0x0084;
-	private const nint HtTransparent = -1;
-
 	private const double OpenTransformMs = 200;
 	private const double OpenOpacityMs = 150;
-	private const double CloseTransformMs = 140;
-	private const double CloseOpacityMs = 125;
 
 	private readonly Border card;
 	private readonly TranslateTransform shift = new();
@@ -397,23 +391,12 @@ internal sealed class ModelPopupWindow : Window
 	private readonly GlassShadow? shadow;
 	private readonly Key? inwardCloseKey;
 	private readonly Action<double>? onProgress;
-	private readonly Action<PopupCloseReason>? onClosedNotify;
 
 	private SpringDriver? driver;
-	private double animTransformProgress;
-	private double animOpacityProgress;
-	private double animFromTransform;
-	private double animFromOpacity;
-	private double animTarget;
-	private double animElapsedMs;
-	private double animTransformDurationMs;
-	private double animOpacityDurationMs;
-	private int animVersion;
+	private double openElapsedMs;
+	private PopupCloseReason closeReason = PopupCloseReason.Outside;
 	private bool isClosing;
-	private bool committed;
-	private bool disposed;
 	private bool openedByKeyboard;
-	private Win32Properties.CustomWndProcHookCallback? wndProcHook;
 
 	internal bool IsPopupClosing => isClosing;
 
@@ -445,17 +428,15 @@ internal sealed class ModelPopupWindow : Window
 			themeHost,
 			item =>
 			{
-				if (popup == null || popup.committed || popup.isClosing) return;
-				popup.committed = true;
+				if (popup == null || popup.isClosing) return;
 				var reason = popup.openedByKeyboard ? PopupCloseReason.CommitKeyboard : PopupCloseReason.CommitPointer;
-				popup.Dismiss(reason, immediate: false);
+				popup.Dismiss(reason);
 				onSelect(item);
 			},
 			() =>
 			{
-				if (popup == null || popup.committed || popup.isClosing) return;
-				popup.committed = true;
-				popup.Dismiss(PopupCloseReason.Outside, immediate: true);
+				if (popup == null || popup.isClosing) return;
+				popup.Dismiss(PopupCloseReason.Outside);
 				onManage?.Invoke();
 			},
 			onBack: null,
@@ -497,10 +478,9 @@ internal sealed class ModelPopupWindow : Window
 			themeHost,
 			item =>
 			{
-				if (popup == null || popup.committed || popup.isClosing) return;
-				popup.committed = true;
+				if (popup == null || popup.isClosing) return;
 				var reason = popup.openedByKeyboard ? PopupCloseReason.CommitKeyboard : PopupCloseReason.CommitPointer;
-				popup.Dismiss(reason, immediate: false);
+				popup.Dismiss(reason);
 				item.OnClick?.Invoke();
 			},
 			out var buttons);
@@ -546,7 +526,6 @@ internal sealed class ModelPopupWindow : Window
 		this.startDy = startDy;
 		this.inwardCloseKey = inwardCloseKey;
 		this.onProgress = onProgress;
-		this.onClosedNotify = onClosedNotify;
 
 		Width = cardBoundsPx.Width / windowScale;
 		Height = cardBoundsPx.Height / windowScale;
@@ -566,18 +545,6 @@ internal sealed class ModelPopupWindow : Window
 		if (highContrast)
 			NativeGlassWindow.ApplySolidOrHighContrastResources(this, highContrast: true, useSolid: true);
 
-		var sheen = new Border
-		{
-			Height = 1,
-			VerticalAlignment = VerticalAlignment.Top,
-			IsHitTestVisible = false
-		};
-		AppResources.BindBrush(sheen, Border.BackgroundProperty, "OATopSheen");
-
-		var innerGrid = new Grid();
-		innerGrid.Children.Add(content);
-		innerGrid.Children.Add(sheen);
-
 		var groupTransform = new TransformGroup();
 		groupTransform.Children.Add(scale);
 		groupTransform.Children.Add(shift);
@@ -591,16 +558,19 @@ internal sealed class ModelPopupWindow : Window
 			BorderThickness = new Thickness(1),
 			ClipToBounds = true,
 			Opacity = 0,
-			Child = innerGrid
+			Child = content
 		};
 		AppResources.BindBrush(card, Border.BackgroundProperty, useSolid ? "OAGroup" : "OAGlassTint");
 		AppResources.BindBrush(card, Border.BorderBrushProperty, "OARule");
 
 		Content = card;
 
-		wndProcHook = OnWndProc;
-		Win32Properties.AddWndProcHookCallback(this, wndProcHook);
-
+		Closed += (_, _) =>
+		{
+			isClosing = true;
+			driver?.Stop();
+			onClosedNotify?.Invoke(closeReason);
+		};
 		AddHandler(KeyDownEvent, OnPopupKeyDown, RoutingStrategies.Tunnel);
 	}
 
@@ -608,6 +578,7 @@ internal sealed class ModelPopupWindow : Window
 	{
 		this.openedByKeyboard = openedByKeyboard;
 		Show(owner);
+		if (isClosing) return;
 		shadow?.Attach();
 		if (openedByKeyboard)
 			Activate();
@@ -616,90 +587,41 @@ internal sealed class ModelPopupWindow : Window
 			scrollViewer,
 			initialFocusButton,
 			focusForKeyboard: openedByKeyboard,
-			isStillValid: () => !disposed && !isClosing);
+			isStillValid: () => !isClosing);
 
-		bool instant = openedByKeyboard || Win32Platform.IsReducedMotionEnabled();
-		StartAnimation(target: 1.0, transformMs: OpenTransformMs, opacityMs: OpenOpacityMs, instant);
+		if (isClosing) return;
+		if (openedByKeyboard || Win32Platform.IsReducedMotionEnabled())
+			ApplyFrame(1, 1);
+		else
+		{
+			driver = new SpringDriver(this, TickOpen);
+			driver.Kick();
+		}
 	}
 
-	internal void Dismiss(PopupCloseReason reason, bool immediate = false)
+	internal void Dismiss(PopupCloseReason reason = PopupCloseReason.Outside)
 	{
-		if (isClosing || disposed) return;
+		if (isClosing) return;
 		isClosing = true;
-		IsHitTestVisible = false;
+		closeReason = reason;
+		driver?.Stop();
 
-		bool instant = immediate || openedByKeyboard || Win32Platform.IsReducedMotionEnabled();
-		if (instant)
-		{
-			onProgress?.Invoke(0.0);
-			FinishClose(reason);
-			return;
-		}
-
-		int version = StartAnimation(target: 0.0, transformMs: CloseTransformMs, opacityMs: CloseOpacityMs, instant: false);
-		PendingClose(version, reason);
+		// The native blur ignores card opacity. Close the popup and its owned
+		// shadow together before running a command. Hiding detaches the shadow.
+		Close();
 	}
 
-	private int pendingCloseVersion = -1;
-	private PopupCloseReason pendingCloseReason = PopupCloseReason.Outside;
-
-	private void PendingClose(int version, PopupCloseReason reason)
+	private bool TickOpen(double dt)
 	{
-		pendingCloseVersion = version;
-		pendingCloseReason = reason;
+		openElapsedMs += dt * 1000.0;
+		double transform = Math.Clamp(openElapsedMs / OpenTransformMs, 0, 1);
+		double opacity = Math.Clamp(openElapsedMs / OpenOpacityMs, 0, 1);
+		ApplyFrame(CubicBezier02310321(transform), EaseOut(opacity));
+		return transform < 1 || opacity < 1;
 	}
 
-	private int StartAnimation(double target, double transformMs, double opacityMs, bool instant)
+	private void ApplyFrame(double tp, double op)
 	{
-		int version = ++animVersion;
-		animTarget = target;
-		animFromTransform = animTransformProgress;
-		animFromOpacity = animOpacityProgress;
-		animElapsedMs = 0;
-		animTransformDurationMs = transformMs;
-		animOpacityDurationMs = opacityMs;
-
-		if (instant)
-		{
-			animTransformProgress = target;
-			animOpacityProgress = target;
-			ApplyFrame();
-			return version;
-		}
-
-		driver ??= new SpringDriver(this, Tick);
-		driver.Kick();
-		return version;
-	}
-
-	private bool Tick(double dt)
-	{
-		if (disposed) return false;
-		animElapsedMs += dt * 1000.0;
-
-		double tRaw = Math.Clamp(animElapsedMs / Math.Max(1.0, animTransformDurationMs), 0.0, 1.0);
-		double oRaw = Math.Clamp(animElapsedMs / Math.Max(1.0, animOpacityDurationMs), 0.0, 1.0);
-
-		double tEase = CubicBezier02310321(tRaw);
-		double oEase = EaseOut(oRaw);
-
-		animTransformProgress = animFromTransform + (animTarget - animFromTransform) * tEase;
-		animOpacityProgress = animFromOpacity + (animTarget - animFromOpacity) * oEase;
-		ApplyFrame();
-
-		bool done = tRaw >= 1.0 && oRaw >= 1.0;
-		if (done && isClosing && pendingCloseVersion == animVersion)
-		{
-			FinishClose(pendingCloseReason);
-			return false;
-		}
-		return !done;
-	}
-
-	private void ApplyFrame()
-	{
-		double tp = Math.Clamp(animTransformProgress, 0.0, 1.0);
-		double op = Math.Clamp(animOpacityProgress, 0.0, 1.0);
 		double s = 0.97 + 0.03 * tp;
 		scale.ScaleX = s;
 		scale.ScaleY = s;
@@ -710,37 +632,6 @@ internal sealed class ModelPopupWindow : Window
 		onProgress?.Invoke(tp);
 	}
 
-	private void FinishClose(PopupCloseReason reason)
-	{
-		if (disposed) return;
-		disposed = true;
-		driver?.Stop();
-		if (wndProcHook != null)
-		{
-			Win32Properties.RemoveWndProcHookCallback(this, wndProcHook);
-			wndProcHook = null;
-		}
-		onClosedNotify?.Invoke(reason);
-		Close();
-	}
-
-	internal void ForceCloseImmediate()
-	{
-		if (disposed) return;
-		isClosing = true;
-		FinishClose(PopupCloseReason.Outside);
-	}
-
-	private nint OnWndProc(nint hWnd, uint msg, nint wParam, nint lParam, ref bool handled)
-	{
-		if (msg == WmNcHitTest && isClosing)
-		{
-			handled = true;
-			return HtTransparent;
-		}
-		return 0;
-	}
-
 	private void OnPopupKeyDown(object? sender, KeyEventArgs e)
 	{
 		if (isClosing) return;
@@ -748,13 +639,13 @@ internal sealed class ModelPopupWindow : Window
 		if (e.Key == Key.Escape || (inwardCloseKey.HasValue && e.Key == inwardCloseKey.Value))
 		{
 			e.Handled = true;
-			Dismiss(PopupCloseReason.Escape, immediate: true);
+			Dismiss(PopupCloseReason.Escape);
 			return;
 		}
 		if (e.Key == Key.Tab)
 		{
 			e.Handled = true;
-			Dismiss(e.KeyModifiers.HasFlag(KeyModifiers.Shift) ? PopupCloseReason.TabPrevious : PopupCloseReason.TabNext, immediate: true);
+			Dismiss(e.KeyModifiers.HasFlag(KeyModifiers.Shift) ? PopupCloseReason.TabPrevious : PopupCloseReason.TabNext);
 			return;
 		}
 		if (e.Key is Key.Up or Key.Down && focusableButtons.Count > 0)
