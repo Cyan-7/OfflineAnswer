@@ -136,7 +136,26 @@
         <!-- Local Model -->
         <StackPanel x:Name="ModelPage" IsVisible="False" Spacing="14">
           <Border Classes="GroupBox">
-            <StackPanel x:Name="ModelRows" />
+            <StackPanel x:Name="ModelRows">
+              <StackPanel.Styles>
+                <!-- The row owns hover, while each button keeps its own press and focus feedback. -->
+                <Style Selector="Border.ModelRow">
+                  <Setter Property="Background" Value="Transparent" />
+                </Style>
+                <Style Selector="Border.ModelRow:pointerover">
+                  <Setter Property="Background" Value="{DynamicResource OAHover}" />
+                </Style>
+                <Style Selector="Button.MenuRow:pointerover:not(:pressed) /template/ Border#PART_Bg">
+                  <Setter Property="Background" Value="Transparent" />
+                </Style>
+                <Style Selector="Button.Ghost:pointerover:not(:pressed) /template/ ContentPresenter">
+                  <Setter Property="Background" Value="Transparent" />
+                </Style>
+                <Style Selector="Button.Uninstall:pointerover /template/ ContentPresenter">
+                  <Setter Property="Foreground" Value="{DynamicResource OAError}" />
+                </Style>
+              </StackPanel.Styles>
+            </StackPanel>
           </Border>
           <Border Classes="GroupBox">
             <StackPanel>

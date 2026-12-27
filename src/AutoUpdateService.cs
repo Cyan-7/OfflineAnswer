@@ -238,9 +238,10 @@ internal sealed class AutoUpdateService : IDisposable
 				if (!await TryDownloadCandidateAsync(candidateUrl, manifest, partPath, token).ConfigureAwait(false))
 					continue;
 
+				onStatusChanged?.Invoke($"正在校验 v{manifest.VersionText}");
 				if (UpdatePackageVerifier.VerifyZipAndExtract(partPath, manifest, stageDir, out string? verifyError))
 				{
-					onStatusChanged?.Invoke($"已就绪，空闲时自动更新至 v{manifest.VersionText}");
+					onStatusChanged?.Invoke($"新版 v{manifest.VersionText} 已就绪，关闭设置后将在空闲时自动重启程序");
 					AppLog.Write($"已下载并校验新版本 v{manifest.VersionText}。");
 					return new StagedUpdate(manifest, stageDir);
 				}

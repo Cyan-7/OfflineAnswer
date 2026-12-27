@@ -158,6 +158,14 @@ try {
 
         Copy-Item -Path (Join-Path $stageRuntime '*') -Destination $runtime -Recurse -Force
         Copy-Item -LiteralPath $stageLauncher -Destination $launcherPath -Force
+
+        # Verify the actual double-click entry point while rollback is still available.
+        foreach ($file in @($stageLauncher, $stageRuntimeExe, $stageRuntimeDll)) {
+            $installed = Join-Path $resolvedTarget ([IO.Path]::GetRelativePath($stageRoot, $file))
+            if ((Get-FileHash -LiteralPath $installed).Hash -ne (Get-FileHash -LiteralPath $file).Hash) {
+                throw "Installed file differs from staged build: $installed"
+            }
+        }
     }
     catch {
         if ($hasRollback -and (Test-Path -LiteralPath $rollbackRoot)) {

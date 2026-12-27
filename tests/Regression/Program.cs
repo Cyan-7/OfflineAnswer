@@ -60,6 +60,12 @@ if (args is ["--popup-smoke"])
 	return;
 }
 
+if (args is ["--settings-smoke"])
+{
+	SettingsTests.Run();
+	return;
+}
+
 if (args is ["--format-smoke"])
 {
 	AppBuilder.Configure<OfflineAnswer.App>().UsePlatformDetect().SetupWithoutStarting();

@@ -264,7 +264,7 @@ internal sealed class AppController : IDisposable
 				host.ScreenshotBinding?.Label,
 				host.RestartBinding?.Label,
 				host.ExitBinding?.Label),
-			() => FormatVersionSummary(),
+			updateStatusText,
 			modelManager,
 			UninstallModelAsync);
 		settingsWindow = window;
@@ -276,17 +276,13 @@ internal sealed class AppController : IDisposable
 		window.ShowAt(anchor);
 	}
 
-	private string FormatVersionSummary() =>
-		string.IsNullOrWhiteSpace(updateStatusText)
-			? $"版本 v{AppVersion.CurrentText}"
-			: $"版本 v{AppVersion.CurrentText} · {updateStatusText}";
-
 	private void OnUpdateStatusChanged(string message)
 	{
 		Dispatcher.UIThread.Post(() =>
 		{
 			if (disposed) return;
 			updateStatusText = message;
+			settingsWindow?.SetUpdateStatus(message);
 		});
 	}
 
@@ -321,6 +317,7 @@ internal sealed class AppController : IDisposable
 		{
 			AppLog.Write($"启动自动更新安装进程失败：{error.Message}");
 			applyingUpdate = false;
+			updateStatusText = "更新未能安装，已保留当前版本";
 			status = previousStatus;
 			host.UpdateTrayTooltip("离线答题");
 			trayMenu?.UpdateStatus(DisplayStatus);

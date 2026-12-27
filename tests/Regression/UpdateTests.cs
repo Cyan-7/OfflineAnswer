@@ -299,10 +299,12 @@ internal static class UpdateTests
 				return Task.FromResult(zipResp);
 			});
 
+			var messages = new List<string>();
 			using (var svc = new AutoUpdateService(
 				runtimeDir,
 				tempDir,
 				_ => { },
+				onStatusChanged: messages.Add,
 				handler: fallbackHandler,
 				repository: "alice/OfflineAnswer",
 				mirrorPrefixes: ["https://m1.example.com/", "https://m2.example.com/", ""],
@@ -312,6 +314,9 @@ internal static class UpdateTests
 				StagedUpdate? staged = await svc.CheckAndStageOnceAsync(default);
 				if (staged is null || staged.Manifest.VersionText != "1.0.1")
 					throw new Exception("Fallback mirror update failed.");
+				if (messages.Count < 3 || !messages[^3].Contains("100%") || !messages[^2].Contains("校验")
+					|| !messages[^1].Contains("重启程序"))
+					throw new Exception("Expected download, verification and restart status in order.");
 				if (!File.Exists(Path.Combine(staged.StageDirectory, ".offlineanswer", "OfflineAnswer.dll")))
 					throw new Exception("Staged update missing extracted dll.");
 				if (Directory.EnumerateFiles(Path.Combine(runtimeDir, "temp"), "update-*.zip*").Any())

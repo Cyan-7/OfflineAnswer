@@ -31,7 +31,6 @@ public sealed partial class SettingsWindow : Window
 	private readonly Func<AppSettings, string?> applySettings;
 	private readonly Func<string>? getHardwareSummary;
 	private readonly Func<HotkeyRegistrationState>? getRegisteredHotkeys;
-	private readonly Func<string>? getVersionSummary;
 	private readonly ModelManager? modelManager;
 	private readonly Func<string, Task<string?>>? uninstallModel;
 
@@ -78,7 +77,7 @@ public sealed partial class SettingsWindow : Window
 		ModelPicker picker,
 		Func<string>? getHardwareSummary = null,
 		Func<HotkeyRegistrationState>? getRegisteredHotkeys = null,
-		Func<string>? getVersionSummary = null,
+		string updateStatus = "",
 		ModelManager? modelManager = null,
 		Func<string, Task<string?>>? uninstallModel = null)
 	{
@@ -90,7 +89,6 @@ public sealed partial class SettingsWindow : Window
 		this.applySettings = applySettings;
 		this.getHardwareSummary = getHardwareSummary;
 		this.getRegisteredHotkeys = getRegisteredHotkeys;
-		this.getVersionSummary = getVersionSummary;
 		this.modelManager = modelManager;
 		this.uninstallModel = uninstallModel;
 
@@ -128,7 +126,7 @@ public sealed partial class SettingsWindow : Window
 		syncing = true;
 		Retrieval.IsChecked = draft.RetrievalEnabled;
 		Indicator.IsChecked = draft.ShowInferenceDot;
-		VersionSummaryText.Text = getVersionSummary?.Invoke() ?? $"版本 v{AppVersion.CurrentText}";
+		SetUpdateStatus(updateStatus);
 		OnlineEnabledSwitch.IsChecked = draft.OnlineMode;
 		OnlineVisionSwitch.IsChecked = draft.OnlineVision;
 		AllowLocalHttpSwitch.IsChecked = draft.AllowLocalHttp;
@@ -364,6 +362,12 @@ public sealed partial class SettingsWindow : Window
 		Activate();
 		if (TryGetPlatformHandle()?.Handle is nint hwnd && hwnd != 0)
 			Win32Platform.BringToForeground(hwnd);
+	}
+
+	internal void SetUpdateStatus(string message)
+	{
+		string version = $"版本 v{AppVersion.CurrentText}";
+		VersionSummaryText.Text = string.IsNullOrWhiteSpace(message) ? version : $"当前{version} · {message}";
 	}
 
 	internal void ShowModels(bool online, string? error = null)
@@ -787,7 +791,7 @@ public sealed partial class SettingsWindow : Window
 			AppResources.BindBrush(descBlock, TextBlock.ForegroundProperty, "OAMuted");
 		}
 
-		var labelPanel = new ModelRowLabelPanel(nameBlock, descBlock);
+		var labelPanel = new ModelRowLabelPanel(nameBlock, descBlock, ModelLabel(entry));
 		var statusText = new TextBlock
 		{
 			FontSize = 12,
@@ -884,8 +888,16 @@ public sealed partial class SettingsWindow : Window
 		rowContainer.Children.Add(progressTrack);
 
 		modelRows.Add(new ModelRowView(index, entry, selectButton, tick, statusText, actionPanel, progressTrack, progressFill));
-		ModelRows.Children.Add(rowContainer);
+		ModelRows.Children.Add(new Border
+		{
+			Classes = { "ModelRow" },
+			CornerRadius = rowCorner,
+			Child = rowContainer
+		});
 	}
+
+	private static string ModelLabel(ModelEntry entry) => string.IsNullOrWhiteSpace(entry.Description)
+		? entry.Name : $"{entry.Name}（{entry.Description}）";
 
 	private void RefreshModelRows()
 	{
@@ -960,12 +972,9 @@ public sealed partial class SettingsWindow : Window
 
 			row.Tick.IsVisible = row.Index == modelIndex && !draft.OnlineMode && status.WeightsInstalled;
 
-			string fullTip = entry.Name;
-			if (!string.IsNullOrWhiteSpace(entry.Description))
-				fullTip += $"（{entry.Description}）";
+			string fullTip = ModelLabel(entry);
 			if (!status.WeightsInstalled)
 				fullTip += " · 未安装";
-			ToolTip.SetTip(row.SelectButton, fullTip);
 			AutomationProperties.SetName(row.SelectButton, $"本机模型 {fullTip}");
 
 			row.ActionPanel.Children.Clear();
@@ -1046,6 +1055,7 @@ public sealed partial class SettingsWindow : Window
 						SetFeedback();
 						RefreshModelRows();
 					});
+					uninstallBtn.Classes.Add("Uninstall");
 					uninstallBtn.IsEnabled = !uninstallInProgress;
 					row.ActionPanel.Children.Add(uninstallBtn);
 				}
@@ -1075,12 +1085,15 @@ public sealed partial class SettingsWindow : Window
 		private const double Spacing = 8;
 		private readonly TextBlock nameBlock;
 		private readonly TextBlock? descBlock;
+		private readonly string fullLabel;
+		private double nameNaturalW;
 		private bool showDesc;
 
-		public ModelRowLabelPanel(TextBlock nameBlock, TextBlock? descBlock)
+		public ModelRowLabelPanel(TextBlock nameBlock, TextBlock? descBlock, string fullLabel)
 		{
 			this.nameBlock = nameBlock;
 			this.descBlock = descBlock;
+			this.fullLabel = fullLabel;
 			Children.Add(nameBlock);
 			if (descBlock != null)
 				Children.Add(descBlock);
@@ -1089,7 +1102,7 @@ public sealed partial class SettingsWindow : Window
 		protected override Size MeasureOverride(Size availableSize)
 		{
 			nameBlock.Measure(new Size(double.PositiveInfinity, availableSize.Height));
-			double nameNaturalW = nameBlock.DesiredSize.Width;
+			nameNaturalW = nameBlock.DesiredSize.Width;
 			double maxH = nameBlock.DesiredSize.Height;
 
 			double descNaturalW = 0;
@@ -1115,6 +1128,8 @@ public sealed partial class SettingsWindow : Window
 
 		protected override Size ArrangeOverride(Size finalSize)
 		{
+			bool clipped = nameNaturalW > finalSize.Width || (descBlock != null && !showDesc);
+			ToolTip.SetTip(this, clipped ? fullLabel : null);
 			double nameW = showDesc
 				? Math.Min(nameBlock.DesiredSize.Width, finalSize.Width)
 				: finalSize.Width;
