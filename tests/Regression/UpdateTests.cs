@@ -55,6 +55,8 @@ internal static class UpdateTests
 		string canonical = UpdateConfig.GetCanonicalManifestUrl("alice/OfflineAnswer");
 		if (canonical != "https://github.com/alice/OfflineAnswer/releases/latest/download/update-manifest.json")
 			throw new Exception($"Unexpected canonical manifest URL: {canonical}");
+		if (UpdateConfig.DefaultMirrorPrefixes.Length == 0 || UpdateConfig.DefaultMirrorPrefixes[0] != "https://dl.cyanhost.me/")
+			throw new Exception("Expected primary custom mirror https://dl.cyanhost.me/ first in DefaultMirrorPrefixes.");
 
 		if (UpdateConfig.TryValidateUrl("http://evil.example.com/update.zip", allowLoopbackHttp: false, out _))
 			throw new Exception("Remote HTTP must be rejected.");

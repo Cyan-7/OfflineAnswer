@@ -16,6 +16,7 @@ internal static class UpdateConfig
 	// Prepend your own Cloudflare Worker or reverse-proxy URL here. Empty string "" means direct GitHub fallback.
 	internal static readonly string[] DefaultMirrorPrefixes =
 	[
+		"https://dl.cyanhost.me/",
 		"https://gh-proxy.com/",
 		"https://ghfast.top/",
 		""

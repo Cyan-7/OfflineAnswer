@@ -13,7 +13,9 @@
 
 ## 下载与安装
 
-1. 前往 [Releases](https://github.com/Cyan-7/OfflineAnswer/releases/latest) 下载最新版 **`OfflineAnswer-Setup-vX.Y.Z-win-x64.exe`**。
+1. 下载最新版 **`OfflineAnswer-Setup-vX.Y.Z-win-x64.exe`**：
+   - 🚀 **国内高速直链（推荐）**：[一键下载最新版安装包](https://dl.cyanhost.me/setup.exe)
+   - 🌐 **GitHub Releases**：前往 [Releases 页面](https://github.com/Cyan-7/OfflineAnswer/releases/latest) 下载（各版本正文内亦提供国内镜像直链）
    - 安装包免管理员权限，默认安装到 `%LocalAppData%\Programs\OfflineAnswer`。
    - 已内置 `llama.cpp` 推理引擎，**不包含本地模型文件**，体积轻量。
 2. 启动后在系统托盘右键打开 **设置**：
