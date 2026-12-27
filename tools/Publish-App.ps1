@@ -2,8 +2,7 @@
     [ValidateSet('Debug', 'Release')][string]$Configuration = 'Release',
     [string]$TargetRoot = (Split-Path $PSScriptRoot),
     [string]$Version = '',
-    [switch]$SkipKill,
-    [bool]$KeepRollback = $true
+    [switch]$SkipKill
 )
 
 $ErrorActionPreference = 'Stop'
@@ -12,18 +11,15 @@ $project = Join-Path $repoRoot 'src\OfflineAnswer.csproj'
 $resolvedTarget = [IO.Path]::GetFullPath($TargetRoot).TrimEnd('\')
 $runtime = Join-Path $resolvedTarget '.offlineanswer'
 $launcherPath = Join-Path $resolvedTarget 'OfflineAnswer.exe'
-$rollbackRoot = Join-Path $resolvedTarget '.offlineanswer.rollback'
-
-if ([string]::IsNullOrWhiteSpace($Version)) {
-    [xml]$csproj = Get-Content -LiteralPath $project -Raw
-    $Version = [string]($csproj.Project.PropertyGroup.Version | Select-Object -First 1)
-    if ([string]::IsNullOrWhiteSpace($Version)) { $Version = '0.0.0' }
-}
+$Version = & "$PSScriptRoot/Get-ReleaseVersion.ps1" $Version
 
 $stageRoot = Join-Path ([IO.Path]::GetTempPath()) ("OfflineAnswer-Stage-" + [guid]::NewGuid().ToString('N'))
 $stageRuntime = Join-Path $stageRoot '.offlineanswer'
 $stageLauncher = Join-Path $stageRoot 'OfflineAnswer.exe'
+$rollbackRoot = Join-Path $stageRoot 'previous'
 $keepDirs = @('engine-13045', 'model', 'knowledge', 'library', 'library-cache', 'licenses', 'temp')
+$keepFiles = @('使用说明.md', 'update-state.json', 'update-mirrors.json')
+$restoreFailed = $false
 
 try {
     $null = New-Item -ItemType Directory -Force $stageRuntime
@@ -33,6 +29,7 @@ try {
         '-c', $Configuration,
         '-r', 'win-x64',
         '--self-contained', 'true',
+        '--artifacts-path', (Join-Path $stageRoot 'artifacts'),
         '-o', $stageRuntime,
         '--nologo'
     )
@@ -130,12 +127,9 @@ try {
         if ($targets) { Start-Sleep -Milliseconds 300 }
     }
 
-    # Backup existing target binaries for rollback before swapping.
+    # A transaction snapshot is needed only while replacing an installed runtime.
     $hasRollback = $false
-    if ($KeepRollback -and (Test-Path -LiteralPath $runtime)) {
-        if (Test-Path -LiteralPath $rollbackRoot) {
-            Remove-Item -LiteralPath $rollbackRoot -Recurse -Force
-        }
+    if (Test-Path -LiteralPath $runtime) {
         $rollbackRuntime = Join-Path $rollbackRoot '.offlineanswer'
         $null = New-Item -ItemType Directory -Force $rollbackRuntime
         if (Test-Path -LiteralPath $launcherPath) {
@@ -143,7 +137,7 @@ try {
         }
         Get-ChildItem -LiteralPath $runtime -Force | Where-Object {
             ($_.PSIsContainer -and $_.Name -notin $keepDirs) -or
-            (-not $_.PSIsContainer -and $_.Name -ne '使用说明.md')
+            (-not $_.PSIsContainer -and $_.Name -notin $keepFiles)
         } | ForEach-Object {
             Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $rollbackRuntime $_.Name) -Recurse -Force
         }
@@ -157,7 +151,7 @@ try {
         # Remove old app artifacts while preserving data directories and 使用说明.md.
         Get-ChildItem -LiteralPath $runtime -Force | Where-Object {
             ($_.PSIsContainer -and $_.Name -notin $keepDirs) -or
-            (-not $_.PSIsContainer -and $_.Name -ne '使用说明.md')
+            (-not $_.PSIsContainer -and $_.Name -notin $keepFiles)
         } | ForEach-Object {
             Remove-Item -LiteralPath $_.FullName -Recurse -Force
         }
@@ -168,6 +162,7 @@ try {
     catch {
         if ($hasRollback -and (Test-Path -LiteralPath $rollbackRoot)) {
             Write-Warning "Swap failed; restoring previous version from $rollbackRoot"
+            $restoreFailed = $true
             $rollbackRuntime = Join-Path $rollbackRoot '.offlineanswer'
             if (Test-Path -LiteralPath (Join-Path $rollbackRoot 'OfflineAnswer.exe')) {
                 Copy-Item -LiteralPath (Join-Path $rollbackRoot 'OfflineAnswer.exe') -Destination $launcherPath -Force
@@ -175,6 +170,7 @@ try {
             if (Test-Path -LiteralPath $rollbackRuntime) {
                 Copy-Item -Path (Join-Path $rollbackRuntime '*') -Destination $runtime -Recurse -Force
             }
+            $restoreFailed = $false
         }
         throw
     }
@@ -183,7 +179,9 @@ try {
     Write-Host "Publish succeeded: v$Version ($entryHash)"
 }
 finally {
-    if (Test-Path -LiteralPath $stageRoot) {
+    if ($restoreFailed) {
+        Write-Warning "Restore failed. Recovery files retained at $rollbackRoot"
+    } elseif (Test-Path -LiteralPath $stageRoot) {
         Remove-Item -LiteralPath $stageRoot -Recurse -Force -ErrorAction SilentlyContinue
     }
 }

@@ -31,13 +31,11 @@ jobs:
       - name: Package update bundle and manifest
         shell: pwsh
         run: |
-          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -match '^v') {
-            $ver = $env:GITHUB_REF_NAME.TrimStart('v', 'V')
-          } else {
-            [xml]$csproj = Get-Content -LiteralPath src/OfflineAnswer.csproj -Raw
-            $ver = [string]($csproj.Project.PropertyGroup.Version | Select-Object -First 1)
+          $ver = & ./tools/Get-ReleaseVersion.ps1
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$ver") {
+            throw "Tag $env:GITHUB_REF_NAME does not match project version v$ver"
           }
-          pwsh -NoProfile -ExecutionPolicy Bypass -File tools/Package-Update.ps1 -Version $ver -Repository $env:GITHUB_REPOSITORY -IncludeFullInstaller:$false -OutputDir dist
+          & ./tools/Package-Update.ps1 -Version $ver -Repository $env:GITHUB_REPOSITORY -IncludeFullInstaller:$false
           "RELEASE_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Publish GitHub Release

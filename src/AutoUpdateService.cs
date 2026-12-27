@@ -226,42 +226,32 @@ internal sealed class AutoUpdateService : IDisposable
 
 		string tempDir = Path.Combine(runtimeDir, "temp");
 		Directory.CreateDirectory(tempDir);
-		string zipPath = Path.Combine(tempDir, $"update-{manifest.VersionText}.zip");
-		string partPath = zipPath + ".part";
-		string stageDir = Path.Combine(Path.GetTempPath(), $"OfflineAnswer-Update-Stage-{manifest.VersionText}-{Guid.NewGuid():N}");
+		string partPath = Path.Combine(tempDir, $"update-{manifest.VersionText}.zip.part");
+		string stageDir = Path.Combine(tempDir, $"OfflineAnswer-Update-Stage-{manifest.VersionText}-{Guid.NewGuid():N}");
 
 		foreach (string candidateUrl in downloadCandidates)
 		{
 			token.ThrowIfCancellationRequested();
-			TryDeleteFile(partPath);
-			TryDeleteFile(zipPath);
-			TryDeleteDirectory(stageDir);
-
-			onStatusChanged?.Invoke($"正在下载 v{manifest.VersionText}");
-			bool downloaded = await TryDownloadCandidateAsync(candidateUrl, manifest, partPath, token).ConfigureAwait(false);
-			if (!downloaded)
-				continue;
-
 			try
 			{
-				File.Move(partPath, zipPath, overwrite: true);
+				onStatusChanged?.Invoke($"正在下载 v{manifest.VersionText}");
+				if (!await TryDownloadCandidateAsync(candidateUrl, manifest, partPath, token).ConfigureAwait(false))
+					continue;
+
+				if (UpdatePackageVerifier.VerifyZipAndExtract(partPath, manifest, stageDir, out string? verifyError))
+				{
+					onStatusChanged?.Invoke($"已就绪，空闲时自动更新至 v{manifest.VersionText}");
+					AppLog.Write($"已下载并校验新版本 v{manifest.VersionText}。");
+					return new StagedUpdate(manifest, stageDir);
+				}
+
+				AppLog.Write($"更新包校验失败，尝试备用镜像：{verifyError}");
+				TryDeleteDirectory(stageDir);
 			}
-			catch (IOException)
+			finally
 			{
 				TryDeleteFile(partPath);
-				continue;
 			}
-
-			if (UpdatePackageVerifier.VerifyZipAndExtract(zipPath, manifest, stageDir, out string? verifyError))
-			{
-				onStatusChanged?.Invoke($"已就绪，空闲时自动更新至 v{manifest.VersionText}");
-				AppLog.Write($"已下载并校验新版本 v{manifest.VersionText}。");
-				return new StagedUpdate(manifest, stageDir, zipPath);
-			}
-
-			AppLog.Write($"更新包校验失败，尝试备用镜像：{verifyError}");
-			TryDeleteFile(zipPath);
-			TryDeleteDirectory(stageDir);
 		}
 
 		onStatusChanged?.Invoke("");

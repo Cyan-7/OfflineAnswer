@@ -3,7 +3,7 @@ using System.Text;
 
 namespace OfflineAnswer;
 
-internal sealed record StagedUpdate(UpdateManifest Manifest, string StageDirectory, string ZipPath);
+internal sealed record StagedUpdate(UpdateManifest Manifest, string StageDirectory);
 
 internal static class UpdateApplier
 {
@@ -119,6 +119,7 @@ internal static class UpdateApplier
 					&& string.Equals(state.TargetVersion, toVersion, StringComparison.OrdinalIgnoreCase))
 				{
 					WriteLog(logPath, $"新版本 v{toVersion} 健康检查通过，更新完成。");
+					DiscardRollback(resolvedTarget);
 					return 0;
 				}
 
@@ -134,7 +135,7 @@ internal static class UpdateApplier
 				Thread.Sleep(250);
 			}
 
-			WriteLog(logPath, $"新版本 v{toVersion} 已启动且运行正常，停止等待健康标记。");
+			WriteLog(logPath, $"新版本 v{toVersion} 尚未确认健康状态，暂时保留恢复文件。");
 			return 0;
 		}
 		finally
@@ -214,7 +215,8 @@ internal static class UpdateApplier
 				catch (Exception swapEx)
 				{
 					error = swapEx.Message;
-					RestoreRollback(resolvedTarget, rollbackRoot);
+					if (!RestoreRollback(resolvedTarget, rollbackRoot))
+						return false; // Retrying would overwrite the only intact snapshot.
 					if (swapEx is IOException or UnauthorizedAccessException && attempt < 5)
 					{
 						Thread.Sleep(300);
@@ -243,10 +245,10 @@ internal static class UpdateApplier
 		return false;
 	}
 
-	internal static void RestoreRollback(string targetLaunchDir, string rollbackRoot)
+	internal static bool RestoreRollback(string targetLaunchDir, string rollbackRoot)
 	{
 		if (!Directory.Exists(rollbackRoot))
-			return;
+			return false;
 
 		string resolvedTarget = Path.GetFullPath(targetLaunchDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 		string targetRuntime = Path.Combine(resolvedTarget, ".offlineanswer");
@@ -287,10 +289,27 @@ internal static class UpdateApplier
 
 			if (File.Exists(rollbackLauncher))
 				File.Copy(rollbackLauncher, targetLauncher, overwrite: true);
+			DiscardRollback(resolvedTarget);
+			return true;
 		}
-		catch
+		catch (Exception error)
 		{
-			// Best-effort restore.
+			AppLog.Write($"更新恢复失败，已保留备份：{error.Message}");
+			return false;
+		}
+	}
+
+	internal static void DiscardRollback(string targetLaunchDir)
+	{
+		string snapshot = Path.Combine(targetLaunchDir, ".offlineanswer.rollback");
+		try
+		{
+			if (Directory.Exists(snapshot))
+				Directory.Delete(snapshot, recursive: true);
+		}
+		catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+		{
+			AppLog.Write($"未能清理更新备份：{error.Message}");
 		}
 	}
 
@@ -300,7 +319,7 @@ internal static class UpdateApplier
 
 		try
 		{
-			string tempRoot = Path.GetTempPath();
+			string tempRoot = Path.Combine(runtimeDir, "temp");
 			if (Directory.Exists(tempRoot))
 			{
 				foreach (string dir in Directory.EnumerateDirectories(tempRoot, "OfflineAnswer-Update-Stage-*"))

@@ -7,7 +7,7 @@ using Path = Avalonia.Controls.Shapes.Path;
 
 namespace OfflineAnswer;
 
-// Shared 12x12 vector icons matching docs/ui-handoff/spec.json (1.5 stroke, round cap/join, no fill).
+// Shared 12x12 vector icons (1.5 stroke, round cap/join, no fill).
 internal static class Icons
 {
 	private static readonly Geometry DownGeometry = Geometry.Parse("M2,4 L6,8.5 L10,4");

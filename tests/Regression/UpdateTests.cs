@@ -314,6 +314,14 @@ internal static class UpdateTests
 					throw new Exception("Fallback mirror update failed.");
 				if (!File.Exists(Path.Combine(staged.StageDirectory, ".offlineanswer", "OfflineAnswer.dll")))
 					throw new Exception("Staged update missing extracted dll.");
+				if (Directory.EnumerateFiles(Path.Combine(runtimeDir, "temp"), "update-*.zip*").Any())
+					throw new Exception("Download archive retained after extraction.");
+				string unrelated = Directory.CreateDirectory(Path.Combine(runtimeDir, "temp", "unrelated")).FullName;
+				Directory.SetLastWriteTimeUtc(unrelated, DateTime.UtcNow.AddHours(-1));
+				Directory.SetLastWriteTimeUtc(staged.StageDirectory, DateTime.UtcNow.AddHours(-1));
+				UpdateApplier.CleanupStaleTempDirs(runtimeDir);
+				if (Directory.Exists(staged.StageDirectory) || !Directory.Exists(unrelated))
+					throw new Exception("Staging cleanup did not isolate old update directories.");
 				string[] cachedMirrors = UpdateConfig.LoadDynamicMirrors(runtimeDir);
 				if (!cachedMirrors.Contains("https://dyn.example.com/"))
 					throw new Exception("Dynamic mirrors were not saved after fetching valid manifest.");
@@ -463,7 +471,7 @@ internal static class UpdateTests
 			File.WriteAllText(Path.Combine(targetRuntime, "使用说明.md"), "readme-v1", Utf8NoBom);
 			File.WriteAllText(Path.Combine(targetRuntime, UpdateStateStore.FileName), "{\"phase\":\"applying\"}", Utf8NoBom);
 
-			string stage = Path.Combine(tempDir, "stage");
+			string stage = Path.Combine(targetRuntime, "temp", "OfflineAnswer-Update-Stage-test");
 			string stageRuntime = Path.Combine(stage, ".offlineanswer");
 			Directory.CreateDirectory(Path.Combine(stageRuntime, "knowledge"));
 			File.WriteAllText(Path.Combine(stage, "OfflineAnswer.exe"), "launcher-v2", Utf8NoBom);
@@ -499,7 +507,14 @@ internal static class UpdateTests
 			}
 
 			// Rollback must restore v1 files & obsolete.dll, remove new-feature.dll, and keep user data intact.
-			UpdateApplier.RestoreRollback(target, rollbackDir);
+			using (File.Open(Path.Combine(targetRuntime, "OfflineAnswer.dll"), FileMode.Open, FileAccess.Read, FileShare.None))
+			{
+				if (UpdateApplier.RestoreRollback(target, rollbackDir) ||
+					!File.Exists(Path.Combine(rollbackDir, ".offlineanswer", "OfflineAnswer.dll")))
+					throw new Exception("Failed restore did not retain the snapshot.");
+			}
+			if (!UpdateApplier.RestoreRollback(target, rollbackDir))
+				throw new Exception("Could not restore after releasing the locked file.");
 			if (File.ReadAllText(Path.Combine(target, "OfflineAnswer.exe")) != "launcher-v1"
 				|| File.ReadAllText(Path.Combine(targetRuntime, "OfflineAnswer.dll")) != "rt-dll-v1"
 				|| File.ReadAllText(Path.Combine(targetRuntime, "knowledge", "k.json")) != "k-v1"
@@ -511,6 +526,16 @@ internal static class UpdateTests
 			{
 				throw new Exception("RestoreRollback did not restore v1 cleanly.");
 			}
+			if (Directory.Exists(rollbackDir))
+				throw new Exception("Restored snapshot retained after rollback.");
+
+			if (!UpdateApplier.SwapFiles(target, stage, out rollbackDir, out error))
+				throw new Exception($"Second swap failed: {error}");
+			UpdateApplier.DiscardRollback(target);
+			if (Directory.Exists(rollbackDir) ||
+				File.ReadAllText(Path.Combine(targetRuntime, "OfflineAnswer.dll")) != "rt-dll-v2" ||
+				File.ReadAllText(Path.Combine(targetRuntime, "model", "Qwen.gguf")) != "model-bytes")
+				throw new Exception("Snapshot cleanup failed or modified the installed runtime.");
 		}
 		finally
 		{

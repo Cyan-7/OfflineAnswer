@@ -14,15 +14,8 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 $repoRoot = Split-Path $PSScriptRoot
-$project = Join-Path $repoRoot 'src\OfflineAnswer.csproj'
 $sourceRuntime = Join-Path $repoRoot '.offlineanswer'
-
-if ([string]::IsNullOrWhiteSpace($Version)) {
-    [xml]$csproj = Get-Content -LiteralPath $project -Raw
-    $Version = [string]($csproj.Project.PropertyGroup.Version | Select-Object -First 1)
-    if ([string]::IsNullOrWhiteSpace($Version)) { $Version = '1.0.0' }
-}
-$Version = $Version.TrimStart('v', 'V').Trim()
+$Version = & "$PSScriptRoot/Get-ReleaseVersion.ps1" $Version
 
 if ([string]::IsNullOrWhiteSpace($Repository)) {
     try {
@@ -96,7 +89,7 @@ try {
     $null = New-Item -ItemType Directory -Force $baseStage
 
     # Build clean Release binaries once into isolated staging directory.
-    & (Join-Path $PSScriptRoot 'Publish-App.ps1') -Configuration Release -TargetRoot $baseStage -Version $Version -SkipKill -KeepRollback:$false
+    & (Join-Path $PSScriptRoot 'Publish-App.ps1') -Configuration Release -TargetRoot $baseStage -Version $Version -SkipKill
     if ($LASTEXITCODE -ne 0) {
         throw "Staging publish failed with exit code $LASTEXITCODE."
     }
@@ -225,7 +218,9 @@ try {
         New-CleanZipFromDirectory -SourceDir $installerStage -ZipPath $installerZipPath
         $installerInfo = Get-Item -LiteralPath $installerZipPath
         Write-Host "NoModel setup:  $installerZipPath ($([math]::Round($installerInfo.Length / 1MB, 2)) MB)"
+        & "$PSScriptRoot/Clean-Outputs.ps1" -ReplacedBy $installerZipPath
     }
+    & "$PSScriptRoot/Clean-Outputs.ps1" -ReplacedBy $updateZipPath
 }
 finally {
     if (Test-Path -LiteralPath $workRoot) {

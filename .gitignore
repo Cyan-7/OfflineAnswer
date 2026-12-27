@@ -17,6 +17,12 @@
 /dist/
 /library/
 
+# Keep review screenshots and temporary UI exports out of the source tree.
+/docs/ui-audit-*/
+/docs/ui-material-*/
+/docs/ui-revision-*/
+/docs/ui-handoff/screens/
+
 # Logs & temporary files
 *.log
 *.tmp

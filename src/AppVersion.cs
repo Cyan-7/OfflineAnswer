@@ -17,7 +17,7 @@ internal static class AppVersion
 			return parsed;
 
 		Version? asmVersion = assembly.GetName().Version;
-		return asmVersion is not null ? Normalize(asmVersion) : new Version(1, 0, 0);
+		return Normalize(asmVersion ?? throw new InvalidOperationException("程序缺少版本信息。"));
 	}
 
 	internal static bool TryParse(string? raw, out Version version)

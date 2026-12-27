@@ -9,14 +9,8 @@
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path $PSScriptRoot
-$project = Join-Path $repoRoot 'src\OfflineAnswer.csproj'
 $sourceRuntime = Join-Path $repoRoot '.offlineanswer'
-
-if ([string]::IsNullOrWhiteSpace($Version)) {
-    [xml]$csproj = Get-Content -LiteralPath $project -Raw
-    $Version = [string]($csproj.Project.PropertyGroup.Version | Select-Object -First 1)
-    if ([string]::IsNullOrWhiteSpace($Version)) { $Version = '0.0.0' }
-}
+$Version = & "$PSScriptRoot/Get-ReleaseVersion.ps1" $Version
 
 $allModels = @(
     [ordered]@{ name = '2B'; file = 'Qwen3.5-2B-Q4_K_M.gguf'; mmproj = 'Qwen3.5-2B-mmproj-F16.gguf'; description = '轻量高速，约 1.3 GB'; context_size = 8192 },
@@ -37,7 +31,7 @@ try {
     $null = New-Item -ItemType Directory -Force $stage
 
     # Build clean Release binaries into isolated staging dir (never touching live workspace runtime).
-    & (Join-Path $PSScriptRoot 'Publish-App.ps1') -Configuration Release -TargetRoot $stage -Version $Version -SkipKill -KeepRollback:$false
+    & (Join-Path $PSScriptRoot 'Publish-App.ps1') -Configuration Release -TargetRoot $stage -Version $Version -SkipKill
     if ($LASTEXITCODE -ne 0) {
         throw "Staging publish failed with exit code $LASTEXITCODE."
     }
@@ -179,6 +173,7 @@ try {
         Pop-Location
         if (Test-Path -LiteralPath $stagedZip -PathType Leaf) { Remove-Item -LiteralPath $stagedZip }
     }
+    & "$PSScriptRoot/Clean-Outputs.ps1" -ReplacedBy $archive
 }
 finally {
     if (Test-Path -LiteralPath $stage) {
