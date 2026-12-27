@@ -13,10 +13,12 @@ internal sealed record AppSettings
     internal const string DefaultScreenshotHotkey = "Ctrl+S";
     internal const string DefaultRestartHotkey = "Ctrl+Alt+Shift+R";
     internal const string DefaultExitHotkey = "Ctrl+Alt+Shift+X";
+    internal const int CurrentHotkeyDefaultsVersion = 2;
 
     internal const string DefaultOnlineBaseUrl = "https://api.deepseek.com";
     internal const string DefaultOnlineModel = "deepseek-flash";
 
+    public int HotkeyDefaultsVersion { get; init; } = CurrentHotkeyDefaultsVersion;
     public string AnswerHotkey { get; init; } = DefaultAnswerHotkey;
     public string ScreenshotHotkey { get; init; } = DefaultScreenshotHotkey;
     public bool OnlineMode { get; init; }
@@ -74,7 +76,25 @@ internal sealed record AppSettings
                 return defaults;
             }
 
-            var settings = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(path), SettingsFileOptions)
+            string rawJson = File.ReadAllText(path);
+            int fileHotkeyDefaultsVersion = 0;
+            using (var doc = JsonDocument.Parse(rawJson, new JsonDocumentOptions
+            {
+                CommentHandling = JsonCommentHandling.Skip,
+                AllowTrailingCommas = true
+            }))
+            {
+                if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                    throw new JsonException("配置必须是 JSON 对象。");
+                if (doc.RootElement.TryGetProperty("hotkey_defaults_version", out var verProp)
+                    && verProp.ValueKind == JsonValueKind.Number
+                    && verProp.TryGetInt32(out int parsedVer))
+                {
+                    fileHotkeyDefaultsVersion = parsedVer;
+                }
+            }
+
+            var settings = JsonSerializer.Deserialize<AppSettings>(rawJson, SettingsFileOptions)
                 ?? throw new JsonException("配置必须是 JSON 对象。");
             if (settings.Threads is < 0 or > 64)
                 throw new JsonException("threads 必须是 0 到 64 的整数。");
@@ -130,8 +150,14 @@ internal sealed record AppSettings
                 }
             }
             string onlineModel = string.IsNullOrWhiteSpace(settings.OnlineModel) ? DefaultOnlineModel : settings.OnlineModel.Trim();
-            return settings with
+            bool needsHotkeyReset = fileHotkeyDefaultsVersion < CurrentHotkeyDefaultsVersion;
+            var loaded = settings with
             {
+                HotkeyDefaultsVersion = needsHotkeyReset ? CurrentHotkeyDefaultsVersion : fileHotkeyDefaultsVersion,
+                AnswerHotkey = needsHotkeyReset ? DefaultAnswerHotkey : settings.AnswerHotkey,
+                ScreenshotHotkey = needsHotkeyReset ? DefaultScreenshotHotkey : settings.ScreenshotHotkey,
+                RestartHotkey = needsHotkeyReset ? DefaultRestartHotkey : settings.RestartHotkey,
+                ExitHotkey = needsHotkeyReset ? DefaultExitHotkey : settings.ExitHotkey,
                 ActiveModel = active,
                 Models = models,
                 GpuMode = gpuMode,
@@ -139,6 +165,19 @@ internal sealed record AppSettings
                 OnlineBaseUrl = baseUrl,
                 OnlineModel = onlineModel
             };
+            if (needsHotkeyReset)
+            {
+                try
+                {
+                    loaded.Save(path);
+                    AppLog.Write($"已将旧版快捷键重置为默认配置（答题 {DefaultAnswerHotkey}，截图 {DefaultScreenshotHotkey}）。");
+                }
+                catch (Exception saveError) when (saveError is IOException or UnauthorizedAccessException)
+                {
+                    AppLog.Write($"保存重置后的快捷键配置失败：{saveError.Message}");
+                }
+            }
+            return loaded;
         }
         catch (Exception error) when (error is JsonException or IOException or UnauthorizedAccessException)
         {
@@ -343,6 +382,7 @@ internal sealed record AppSettings
                     _ => string.Empty
                 } : property.Name switch
                 {
+                    "hotkey_defaults_version" => "默认快捷键方案版本（程序自动维护，无需手动修改）。",
                     "answer_hotkey" => "优先发送选中文字，按截图键框选即答。",
                     "screenshot_hotkey" => "框选松手即发送，拖拽时按 Esc 或右键取消。",
                     "online_mode" => "使用在线 OpenAI 兼容服务答题。密钥保存在 Windows 凭据管理器中。",

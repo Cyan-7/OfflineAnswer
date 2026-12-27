@@ -154,8 +154,9 @@ try {
         $null = New-Item -ItemType Directory -Force (Join-Path $installerStage 'library')
 
         $defaultConfig = [ordered]@{
-            answer_hotkey      = 'Ctrl+L'
-            screenshot_hotkey  = 'Ctrl+S'
+            hotkey_defaults_version = 2
+            answer_hotkey           = 'Ctrl+L'
+            screenshot_hotkey       = 'Ctrl+S'
             online_mode        = $false
             online_base_url    = 'https://api.deepseek.com'
             online_model       = 'deepseek-flash'

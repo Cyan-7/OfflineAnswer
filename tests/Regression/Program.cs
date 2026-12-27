@@ -36,8 +36,43 @@ if (args is ["--config-smoke"])
 			throw new Exception("Invalid generated JSONC");
 		var loaded = AppSettings.Load(path);
 		if (loaded.AnswerHotkey != settings.AnswerHotkey || loaded.Models.Length != settings.Models.Length ||
+			loaded.HotkeyDefaultsVersion != AppSettings.CurrentHotkeyDefaultsVersion ||
 			loaded.AdditionalValues?["custom"].GetProperty("items").GetArrayLength() != 2)
 			throw new Exception("Configuration round-trip failed");
+
+		// Legacy config without hotkey_defaults_version must be forcibly reset to current defaults once,
+		// while preserving other settings and allowing subsequent custom edits to stick.
+		File.WriteAllText(path, """
+			{
+			  "answer_hotkey": "Ctrl+Alt+B",
+			  "screenshot_hotkey": "Ctrl+Alt+S",
+			  "restart_hotkey": "Ctrl+Alt+R",
+			  "exit_hotkey": "Ctrl+Alt+X",
+			  "online_mode": true,
+			  "online_vision": true,
+			  "retrieval_enabled": false
+			}
+			""");
+		var migrated = AppSettings.Load(path);
+		if (migrated.AnswerHotkey != AppSettings.DefaultAnswerHotkey
+			|| migrated.ScreenshotHotkey != AppSettings.DefaultScreenshotHotkey
+			|| migrated.RestartHotkey != AppSettings.DefaultRestartHotkey
+			|| migrated.ExitHotkey != AppSettings.DefaultExitHotkey
+			|| migrated.HotkeyDefaultsVersion != AppSettings.CurrentHotkeyDefaultsVersion
+			|| !migrated.OnlineMode || !migrated.OnlineVision || migrated.RetrievalEnabled)
+			throw new Exception("Legacy hotkey migration failed.");
+
+		string persisted = File.ReadAllText(path);
+		if (!persisted.Contains("\"hotkey_defaults_version\": 2,") || !persisted.Contains("\"answer_hotkey\": \"Ctrl+L\","))
+			throw new Exception("Legacy hotkey migration did not persist to disk.");
+
+		// Verify migration persisted version marker so user customizations afterwards are preserved.
+		var customized = migrated with { AnswerHotkey = "Ctrl+Alt+K", ScreenshotHotkey = "Ctrl+Alt+P" };
+		customized.Save(path);
+		var reloaded = AppSettings.Load(path);
+		if (reloaded.AnswerHotkey != "Ctrl+Alt+K" || reloaded.ScreenshotHotkey != "Ctrl+Alt+P")
+			throw new Exception("Post-migration hotkey customization was unexpectedly overwritten.");
+
 		Console.WriteLine("Config JSONC smoke passed.");
 	}
 	finally
