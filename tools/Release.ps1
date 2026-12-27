@@ -61,7 +61,7 @@ if (-not (Test-Path -LiteralPath $engineManifestPath)) {
 }
 
 # 4. Ensure target tag does not exist locally or remotely
-$localTag = (& git -C $repoRoot tag -l $tagName).Trim()
+$localTag = ((& git -C $repoRoot tag -l $tagName) | Out-String).Trim()
 if ($LASTEXITCODE -ne 0) {
     throw 'Failed to check local git tags.'
 }
@@ -69,7 +69,7 @@ if ($localTag) {
     throw "Tag '$tagName' already exists locally."
 }
 
-$remoteTag = (& git -C $repoRoot ls-remote --tags origin "refs/tags/$tagName")
+$remoteTag = ((& git -C $repoRoot ls-remote --tags origin "refs/tags/$tagName") | Out-String).Trim()
 if ($LASTEXITCODE -ne 0) {
     throw 'Failed to check remote git tags on origin.'
 }
