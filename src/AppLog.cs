@@ -9,9 +9,9 @@ namespace OfflineAnswer;
 
 internal static partial class AppLog
 {
-	private const long MaxLogBytes = 2 * 1024 * 1024;
+	private const long MaxLogBytes = 4 * 1024 * 1024;
 	private const int MaxLineLength = 1000;
-	private const int MaxArchives = 2;
+	private const int MaxArchives = 3;
 
 	internal static readonly string LaunchDirectory = ResolveDirectory();
 	internal static readonly string RuntimeDirectory = ResolveRuntimeDirectory();
@@ -93,6 +93,7 @@ internal static partial class AppLog
 	}
 
 	private static readonly string Session = Guid.NewGuid().ToString("N")[..12];
+	private static long sequence;
 	internal static readonly AsyncLocal<string?> Request = new();
 	private static readonly JsonSerializerOptions Json = new()
 	{
@@ -104,24 +105,29 @@ internal static partial class AppLog
 	internal static void Failure(string name, Exception error) =>
 		Event(name, new { error = error.GetType().Name, error.HResult,
 			http = (int?)(error as HttpRequestException)?.StatusCode,
-			engineFault = (error as EngineStartException)?.Fault });
+			engineFault = (error as EngineStartException)?.Fault,
+			engineBusyState = (error as EngineBusyException)?.State });
 
 	// Only pass explicitly selected diagnostic fields. Never serialize exception
 	// messages, user content, settings, engine output or complete request objects.
-	internal static void Event(string name, object? data = null) => At(PathOnUsb, name, data);
+	internal static void Event(string name, object? data = null) => At(PathOnUsb, name, data, durable: false);
 
-	internal static void At(string path, string name, object? data = null)
+	internal static void DurableEvent(string name, object? data = null) => At(PathOnUsb, name, data, durable: true);
+
+	internal static void At(string path, string name, object? data = null, bool durable = false)
 	{
 		try
 		{
-			string line = JsonSerializer.Serialize(new
-			{
-				schema = 1, utc = DateTimeOffset.UtcNow, app = AppVersion.CurrentText,
-				build = typeof(AppLog).Assembly.ManifestModule.ModuleVersionId.ToString("N")[..12],
-				session = Session, request = Request.Value, kind = name, data
-			}, Json);
+			string? requestId = Request.Value;
 			lock (WriteLock)
 			{
+				long seq = ++sequence;
+				string line = JsonSerializer.Serialize(new
+				{
+					schema = 1, utc = DateTimeOffset.UtcNow, app = AppVersion.CurrentText,
+					build = typeof(AppLog).Assembly.ManifestModule.ModuleVersionId.ToString("N")[..12],
+					session = Session, seq, request = requestId, kind = name, data
+				}, Json);
 				if (checkedPath != path)
 				{
 					// Legacy free-form logs can contain filenames and paths. Keep
@@ -143,7 +149,17 @@ internal static partial class AppLog
 						if (File.Exists(src)) File.Move(src, $"{path}.{i}", overwrite: true);
 					}
 				}
-				File.AppendAllText(path, line + Environment.NewLine, new UTF8Encoding(false));
+				byte[] bytes = new UTF8Encoding(false).GetBytes(line + Environment.NewLine);
+				if (durable)
+				{
+					using var stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read, 4096, FileOptions.WriteThrough);
+					stream.Write(bytes, 0, bytes.Length);
+					stream.Flush(flushToDisk: true);
+				}
+				else
+				{
+					File.AppendAllText(path, line + Environment.NewLine, new UTF8Encoding(false));
+				}
 			}
 		}
 		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException

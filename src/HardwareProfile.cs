@@ -13,7 +13,14 @@ internal sealed record GpuProbe(
 {
 	internal long Margin => Measured ? HardwareProfile.DesktopMarginMiB : 896;
 	internal long SafeVramMiB => Math.Max(0, FreeVramMiB - Margin);
+	internal string PhysicalKey => $"{VendorId:X4}:{DeviceId:X4}:{Name}";
 }
+
+internal readonly record struct MemorySnapshot(
+	long AvailPhysMiB,
+	long TotalPhysMiB,
+	long? AvailCommitMiB,
+	long? TotalCommitMiB);
 
 internal sealed record InferencePlan(
 	AccelerationTier Tier, string DeviceArg, string GpuLayers, string FlashAttn,
@@ -82,16 +89,51 @@ internal static class HardwareProfile
 		}
 	}
 
-	internal static long TotalMemoryMiB()
+	internal static MemorySnapshot ReadMemory()
 	{
 		var status = new MemoryStatusEx { Length = (uint)Marshal.SizeOf<MemoryStatusEx>() };
-		return GlobalMemoryStatusEx(ref status) ? (long)(status.TotalPhys / (ulong)MiB) : 0;
+		if (!GlobalMemoryStatusEx(ref status))
+			return new(0, 0, null, null);
+		return new(
+			(long)(status.AvailPhys / (ulong)MiB),
+			(long)(status.TotalPhys / (ulong)MiB),
+			(long)(status.AvailPageFile / (ulong)MiB),
+			(long)(status.TotalPageFile / (ulong)MiB));
 	}
 
-	internal static long GetAvailablePhysicalMemoryMiB()
+	internal static long? AvailableCommitMiB() => ReadMemory().AvailCommitMiB;
+
+	internal static long TotalMemoryMiB() => ReadMemory().TotalPhysMiB;
+
+	internal static long GetAvailablePhysicalMemoryMiB() => ReadMemory().AvailPhysMiB;
+
+	internal static List<string> StaticAdapterSignatures()
 	{
-		var status = new MemoryStatusEx { Length = (uint)Marshal.SizeOf<MemoryStatusEx>() };
-		return GlobalMemoryStatusEx(ref status) ? (long)(status.AvailPhys / (ulong)MiB) : 0;
+		nint factory = 0;
+		Guid iidFactory = IidDxgiFactory1;
+		int hr = CreateDXGIFactory1(ref iidFactory, out factory);
+		if (hr != 0 || factory == 0) return [];
+		try
+		{
+			List<string> result = [];
+			for (uint index = 0; index < 16; index++)
+			{
+				nint adapter = EnumAdapters1(factory, index);
+				if (adapter == 0) break;
+				try
+				{
+					if (!TryGetAdapterDesc1(adapter, out var desc)) continue;
+					if ((desc.Flags & DxgiAdapterFlagSoftware) != 0) continue;
+					long totalMiB = (long)((ulong)desc.DedicatedVideoMemory / (ulong)MiB);
+					result.Add($"{desc.VendorId:X4}|{desc.DeviceId:X4}|{desc.SubSysId:X8}|{desc.Revision:X2}|{totalMiB}");
+				}
+				finally { Marshal.Release(adapter); }
+			}
+			result.Sort(StringComparer.Ordinal);
+			return result;
+		}
+		catch { return []; }
+		finally { Marshal.Release(factory); }
 	}
 
 	internal static List<GpuProbe> EnumerateAdapters()
@@ -141,6 +183,26 @@ internal static class HardwareProfile
 	}
 
 
+	internal static bool HasValidGgufHeader(string path)
+	{
+		try
+		{
+			var info = new FileInfo(path);
+			if (!info.Exists || info.Length < 24) return false;
+			Span<byte> header = stackalloc byte[8];
+			using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+			if (stream.Read(header) != 8) return false;
+			if (header[0] != (byte)'G' || header[1] != (byte)'G' || header[2] != (byte)'U' || header[3] != (byte)'F')
+				return false;
+			uint version = BitConverter.ToUInt32(header[4..]);
+			return version is 2 or 3;
+		}
+		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+		{
+			return false;
+		}
+	}
+
 	internal static async Task<List<GpuProbe>> DevicesAsync(string engine, CancellationToken token, string? load = null)
 	{
 		List<GpuProbe> Failed(string reason)
@@ -181,7 +243,15 @@ internal static class HardwareProfile
 			}
 			finally
 			{
-				if (!proc.HasExited) proc.Kill();
+				try
+				{
+					if (!proc.HasExited)
+					{
+						proc.Kill(entireProcessTree: true);
+						proc.WaitForExit(500);
+					}
+				}
+				catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException) { }
 			}
 		}
 		catch (OperationCanceledException) when (!token.IsCancellationRequested) { return Failed("timeout"); }
@@ -222,7 +292,7 @@ internal static class HardwareProfile
 		static string Alias(string name, uint vendor)
 		{
 			name = Regex.Replace(name.ToUpperInvariant(), @"\(R\)|\(TM\)|[®™]", "").Trim();
-			if (vendor == 0x8086) name = Regex.Replace(name, @"\s*\([A-Z]{2,5}\s+GT[0-9]+\)$", "");
+			if (vendor == 0x8086) name = Regex.Replace(name, @"\s*\([A-Z0-9-]{2,8}\s+GT[0-9]+\)$", "");
 			name = Regex.Replace(name, @"\s+SERIES$", "");
 			string prefix = vendor switch { 0x10DE => "NVIDIA", 0x1002 => "AMD", 0x8086 => "INTEL", _ => "" };
 			return Canonical(name.StartsWith(prefix + " ", StringComparison.Ordinal) ? name[prefix.Length..] : name);
@@ -249,19 +319,21 @@ internal static class HardwareProfile
 	}
 
 	internal static InferencePlan PlanFor(GpuProbe? gpu, bool hasVulkan, bool isRemovable,
-		long availPhysMiB, long modelSizeMiB, int requestedCtx, string gpuMode, long projectorMiB = 0)
+		long availPhysMiB, long modelSizeMiB, int requestedCtx, string gpuMode, long projectorMiB = 0,
+		long? availCommitMiB = null)
 	{
 		int ctx = Math.Clamp(requestedCtx, 512, 65536);
 		long work = 320 + ctx * (modelSizeMiB > 2000 ? 72L : 48L) / 1024;
-		bool preload = isRemovable && availPhysMiB > modelSizeMiB + projectorMiB + work + 2048;
+		long effectiveAvail = availCommitMiB.HasValue ? Math.Min(availPhysMiB, availCommitMiB.Value) : availPhysMiB;
+		bool preload = isRemovable && effectiveAvail > modelSizeMiB + projectorMiB + work + 2048;
 		string cpu = gpuMode == "cpu" ? "CPU" : !hasVulkan ? "CPU · 无 Vulkan" :
 			gpu is null ? "CPU · 无兼容 GPU" : $"{gpu.Name} · 显存不足已回退 CPU";
 		var fallback = new InferencePlan(AccelerationTier.CpuOnly, "none", "0", "off", 0,
 			"f16", "f16", false, true, preload, ctx, cpu);
 		if (gpuMode == "cpu" || !hasVulkan || gpu is null || modelSizeMiB <= 0) return fallback;
 		bool uma = !gpu.IsDiscrete;
-		long safe = uma ? Math.Min(gpu.SharedMiB, Math.Max(0, availPhysMiB - 2560 - projectorMiB)) : gpu.SafeVramMiB;
-		if (uma && (safe < modelSizeMiB + 640 || availPhysMiB < modelSizeMiB + projectorMiB + 3072)) return fallback;
+		long safe = uma ? Math.Min(gpu.SharedMiB, Math.Max(0, effectiveAvail - 2560 - projectorMiB)) : gpu.SafeVramMiB;
+		if (uma && (safe < modelSizeMiB + 640 || effectiveAvail < modelSizeMiB + projectorMiB + 3072)) return fallback;
 		if (!uma && safe < Math.Max(900, modelSizeMiB * 45 / 100) && gpuMode != "gpu") return fallback;
 
 		// --fit sees a process budget. Reserve the gap to the OS-wide free memory too.

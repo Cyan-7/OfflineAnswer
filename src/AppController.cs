@@ -17,6 +17,7 @@ internal sealed class AppController : IDisposable
 	private readonly ModelPicker picker;
 	private readonly AnswerWorkflow workflow;
 	private AutoUpdateService? autoUpdater;
+	private LogUploadService? logUploader;
 
 	private AppSettings settings;
 	private IAnswerProvider provider;
@@ -30,14 +31,32 @@ internal sealed class AppController : IDisposable
 	private string? unreadAlert;
 	private StagedUpdate? pendingUpdate;
 	private bool applyingUpdate;
+	private readonly EngineSlot engineSlot = new();
 	private readonly VisionPreference visionPreference = new();
 	private readonly RuntimeProfileStore profiles = new(AppLog.RuntimeDirectory);
+	private readonly PendingGpuLoadStore pendingLoads = new(AppLog.RuntimeDirectory);
+	private readonly object disposalLock = new();
+	private readonly List<Task> pendingDisposals = [];
+	internal sealed class SwitchCoordinator
+	{
+		internal int Generation { get; private set; }
+		internal int Next() => ++Generation;
+		internal bool IsCurrent(int expected, bool sameProvider, bool isDisposed, bool isShuttingDown) =>
+			!isDisposed && !isShuttingDown && expected == Generation && sameProvider;
+	}
+
+	private readonly SwitchCoordinator switchCoordinator = new();
+	private int switchGeneration { get => switchCoordinator.Generation; }
+	private bool safeCpuSessionOverride;
+	private bool conservativeSameBootFallback;
+	private string closeReason = "dispose";
 	private bool recording;
 	private bool capturing;
 	private bool busy;
 	private bool disposed;
 
 	internal bool RestartRequested { get; private set; }
+	internal EngineSlot SharedEngineSlot => engineSlot;
 	internal string HardwareSummary => provider is LocalProvider local ? local.Model.HardwareSummary : "";
 	private bool CanApplyUpdateNow =>
 		!disposed
@@ -53,10 +72,54 @@ internal sealed class AppController : IDisposable
 		AppSettings settings,
 		IClassicDesktopStyleApplicationLifetime lifetime,
 		bool disableAutoUpdate = false,
-		bool disableAutoModelDownload = false)
+		bool disableAutoModelDownload = false,
+		(int Pid, long StartTimeUtcTicks)? pendingEngineProcess = null)
 	{
 		this.settings = settings;
 		this.lifetime = lifetime;
+		if (pendingEngineProcess is { } inherited)
+			engineSlot.SeedExternalPending(inherited.Pid, inherited.StartTimeUtcTicks);
+		var startupMem = HardwareProfile.ReadMemory();
+		AppLog.DurableEvent("session_start", new
+		{
+			host = HostIdentity.Current.Id, hostSource = HostIdentity.Current.Source,
+			os = Environment.OSVersion.Version.Build, uptimeMs = Environment.TickCount64,
+			cpuCount = Environment.ProcessorCount,
+			ramTotalMib = startupMem.TotalPhysMiB, ramAvailableMib = startupMem.AvailPhysMiB,
+			commitAvailMib = startupMem.AvailCommitMiB, commitTotalMib = startupMem.TotalCommitMiB,
+			isRemovableRuntime = HardwareProfile.IsRemovableDrive(AppLog.RuntimeDirectory),
+			activeModel = InferenceTrace.Model(settings.ActiveModel),
+			inheritedPendingPid = pendingEngineProcess?.Pid,
+			settings.OnlineMode, settings.RetrievalEnabled, settings.Threads, settings.GpuMode
+		});
+		var startupDecision = pendingLoads.ConsumeStartupDecision(HostIdentity.Current.Id, DateTimeOffset.UtcNow, Environment.TickCount64);
+		if (startupDecision.Classification != UncleanLoadClassification.None)
+		{
+			AppLog.DurableEvent("unclean_gpu_load_detected", new
+			{
+				startupDecision.Classification,
+				phase = startupDecision.Entry?.Phase,
+				gpuKey = startupDecision.Entry?.GpuKey,
+				model = startupDecision.Entry?.Model,
+				sameBootInterrupts = startupDecision.Entry?.SameBootInterrupts
+			});
+		}
+		if (startupDecision.SafeCpuOverride && settings.GpuMode == "auto")
+		{
+			safeCpuSessionOverride = true;
+			AppLog.DurableEvent("unclean_gpu_load_recovered", new
+			{
+				startupDecision.Classification,
+				action = "session_safe_cpu",
+				phase = startupDecision.Entry?.Phase
+			});
+		}
+		if (startupDecision.Classification == UncleanLoadClassification.SameBoot)
+		{
+			if (startupDecision.Entry is { ChildPid: int childPid, ChildStartTicks: long childStart })
+				engineSlot.SeedExternalPending(childPid, childStart);
+			conservativeSameBootFallback = startupDecision.ConservativeSameBootFallback;
+		}
 		indexService = new LibraryIndexService(Path.Combine(AppLog.LaunchDirectory, "library"), AppLog.RuntimeDirectory);
 		indexService.SetEnabled(settings.RetrievalEnabled);
 		modelManager = new ModelManager(AppLog.RuntimeDirectory);
@@ -75,7 +138,8 @@ internal sealed class AppController : IDisposable
 			AppLog.AssetPath("AppLogo.ico"),
 			OnHotkeyPressed,
 			OnTrayLeftClick,
-			OnTrayRightClick);
+			OnTrayRightClick,
+			() => CloseApplication(restart: false, "windows_shutdown"));
 		host.HotkeysChanged += SyncHotkeysToWorkflow;
 
 		try
@@ -88,7 +152,6 @@ internal sealed class AppController : IDisposable
 			if (settings.ShowInferenceDot)
 				EnsureBeadWindow();
 
-			AppLog.Event("session_start", new { os = Environment.OSVersion.Version.Build, settings.OnlineMode, settings.RetrievalEnabled, settings.Threads, settings.GpuMode });
 			UpdateStateStore.MarkHealthy(AppLog.RuntimeDirectory, AppVersion.CurrentText);
 			UpdateApplier.CleanupStaleTempDirs(AppLog.RuntimeDirectory);
 			if (UpdateConfig.ShouldRunAutoUpdate(disableAutoUpdate))
@@ -100,6 +163,8 @@ internal sealed class AppController : IDisposable
 					OnUpdateStatusChanged);
 				autoUpdater.Start();
 			}
+			logUploader = LogUploadService.CreateIfEnabled(AppLog.RuntimeDirectory, AppLog.LaunchDirectory);
+			logUploader?.Start();
 
 			if (startupModelMissing)
 			{
@@ -119,7 +184,7 @@ internal sealed class AppController : IDisposable
 			}
 			else
 			{
-				_ = WarmUpAsync(provider, previousToDispose: null, settings, previousSettings: null, allowRollback: false);
+				_ = WarmUpAsync(provider, previousToDispose: null, settings, previousSettings: null, allowRollback: false, switchGeneration);
 			}
 		}
 		catch
@@ -203,7 +268,16 @@ internal sealed class AppController : IDisposable
 			config.OnlineModel,
 			config.OnlineVision,
 			config.AllowLocalHttp)
-		: new LocalProvider(new LocalModel(AppLog.RuntimeDirectory, config, indexService) { Profiles = profiles, Preference = visionPreference });
+		: new LocalProvider(new LocalModel(AppLog.RuntimeDirectory, config, indexService)
+		{
+			Profiles = profiles,
+			PendingLoads = pendingLoads,
+			HostId = HostIdentity.Current.Id,
+			SafeCpuOverride = safeCpuSessionOverride,
+			ConservativeSameBootFallback = conservativeSameBootFallback,
+			Preference = visionPreference,
+			Slot = engineSlot
+		});
 
 	private static bool SupportsScreenshots(AppSettings config) =>
 		config.OnlineMode
@@ -234,7 +308,8 @@ internal sealed class AppController : IDisposable
 			{
 				_ = ExecuteWorkflowAsync(
 					(onCap, token) => workflow.RunAsync(binding, onCap, token, directSource: null),
-					"处理失败，请检查题目和模型后重试。");
+					"处理失败，请检查题目和模型后重试。",
+					"answer");
 			}
 			break;
 		case HotkeyAction.Screenshot:
@@ -242,10 +317,10 @@ internal sealed class AppController : IDisposable
 				_ = CaptureAndAnswerAsync(binding);
 			break;
 		case HotkeyAction.Restart:
-			CloseApplication(restart: true);
+			CloseApplication(restart: true, "hotkey_restart");
 			break;
 		case HotkeyAction.Exit:
-			CloseApplication(restart: false);
+			CloseApplication(restart: false, "hotkey_exit");
 			break;
 		}
 	}
@@ -263,7 +338,7 @@ internal sealed class AppController : IDisposable
 		Dispatcher.UIThread.Post(() =>
 		{
 			if (disposed) return;
-			trayMenu ??= new TrayMenuWindow(ShowAnswerAt, ShowSettings, CloseApplication, picker);
+			trayMenu ??= new TrayMenuWindow(ShowAnswerAt, ShowSettings, restart => CloseApplication(restart, "tray_menu"), picker);
 			trayMenu.ShowAt(point, DisplayStatus);
 		});
 	}
@@ -276,7 +351,8 @@ internal sealed class AppController : IDisposable
 			openSettings: () => ShowSettings(new Rectangle(Win32Platform.CursorPosition, Size.Empty)),
 			onRetry: allowCross => _ = ExecuteWorkflowAsync(
 				(onCap, token) => workflow.RerunCurrentAsync(onCap, token, allowCross),
-				"重试失败，请检查题目和模型后重试。"),
+				"重试失败，请检查题目和模型后重试。",
+				"retry"),
 			onShown: () =>
 			{
 				if (unreadAlert != null) SetUnreadAlert(null);
@@ -348,7 +424,7 @@ internal sealed class AppController : IDisposable
 		try
 		{
 			UpdateApplier.LaunchApplyHelper(staged, AppLog.LaunchDirectory, AppVersion.CurrentText);
-			CloseApplication(restart: false);
+			CloseApplication(restart: false, "update_apply");
 		}
 		catch (Exception error)
 		{
@@ -435,6 +511,11 @@ internal sealed class AppController : IDisposable
 			return null;
 		}
 
+		bool clearedSafeCpu = safeCpuSessionOverride || conservativeSameBootFallback;
+		// Clear one-shot reboot safety override when the user explicitly changes provider/GPU settings.
+		safeCpuSessionOverride = false;
+		conservativeSameBootFallback = false;
+
 		// Provider changed: instantiate before touching active state, and persist only after warmup succeeds.
 		IAnswerProvider replacement;
 		try
@@ -449,7 +530,10 @@ internal sealed class AppController : IDisposable
 		AppSettings previousSettings = settings;
 		IAnswerProvider previousProvider = provider;
 
+		bool wasBusy = busy;
 		if (busy) workflow.CancelCurrent();
+		int generation = switchCoordinator.Next();
+		LogProviderSwitch(fromTrayQuickSwitch ? "tray" : "settings", generation, previousSettings, updated, wasBusy, clearedSafeCpu);
 		provider = replacement;
 		settings = updated;
 		if (dotChanged) UpdateBeadVisibility(updated.ShowInferenceDot);
@@ -463,7 +547,7 @@ internal sealed class AppController : IDisposable
 		status = "正在准备";
 		picker.Refresh();
 		trayMenu?.UpdateStatus(DisplayStatus);
-		_ = WarmUpAsync(replacement, previousProvider, updated, previousSettings, allowRollback: true);
+		_ = WarmUpAsync(replacement, previousProvider, updated, previousSettings, allowRollback: true, generation);
 		return null;
 	}
 
@@ -527,12 +611,27 @@ internal sealed class AppController : IDisposable
 		var answerKey = host.AnswerBinding ?? screenshotBinding;
 		await ExecuteWorkflowAsync(
 			(onCap, token) => workflow.RunAsync(answerKey, onCap, token, direct),
-			"处理失败，请检查题目和模型后重试。");
+			"处理失败，请检查题目和模型后重试。",
+			"screenshot");
 	}
+
+	private static string ModelLabel(AppSettings cfg) =>
+		cfg.OnlineMode ? "online" : InferenceTrace.Model(cfg.ActiveModel);
+
+	private static void LogProviderSwitch(string trigger, int generation, AppSettings from, AppSettings to, bool wasBusy, bool clearedSafeCpu) =>
+		AppLog.Event("provider_switch", new
+		{
+			trigger, generation, wasBusy, clearedSafeCpu,
+			fromOnline = from.OnlineMode, toOnline = to.OnlineMode,
+			fromModel = ModelLabel(from), toModel = ModelLabel(to),
+			fromGpuMode = from.GpuMode, toGpuMode = to.GpuMode,
+			fromThreads = from.Threads, toThreads = to.Threads
+		});
 
 	private async Task ExecuteWorkflowAsync(
 		Func<Action<nint>, CancellationToken, Task> run,
-		string fallbackError)
+		string fallbackError,
+		string trigger = "answer")
 	{
 		if (busy || capturing || disposed) return;
 		busy = true;
@@ -577,7 +676,9 @@ internal sealed class AppController : IDisposable
 			GenerationMonitor.Deadline.Value = default;
 			var view = workflow.View;
 			bool windowVisible = answerWindow?.IsVisible == true;
-			AppLog.Event("workflow", new { online, elapsedMs = workflowTime.ElapsedMilliseconds, failed,
+			AppLog.Event("workflow", new { trigger, online, model = online ? "online" : InferenceTrace.Model(settings.ActiveModel),
+				image = view.HasImage, answerChars = view.Text.Length,
+				elapsedMs = workflowTime.ElapsedMilliseconds, failed,
 				timeout = timeout.IsCancellationRequested && !shutdown.IsCancellationRequested, view.Phase, view.Delivery, view.EndReason });
 			AppLog.Request.Value = null;
 			if (!windowVisible)
@@ -618,26 +719,39 @@ internal sealed class AppController : IDisposable
 		});
 	}
 
+	private Task TrackDisposal(IAnswerProvider target)
+	{
+		var task = Task.Run(() =>
+		{
+			try { target.Dispose(); }
+			catch (Exception error) { AppLog.Failure("dispose_failed", error); }
+		});
+		lock (disposalLock) pendingDisposals.Add(task);
+		_ = task.ContinueWith(completed =>
+		{
+			lock (disposalLock) pendingDisposals.Remove(completed);
+		}, TaskScheduler.Default);
+		return task;
+	}
+
 	private async Task WarmUpAsync(
 		IAnswerProvider active,
 		IAnswerProvider? previousToDispose,
 		AppSettings activeSettings,
 		AppSettings? previousSettings,
-		bool allowRollback)
+		bool allowRollback,
+		int generation)
 	{
 		CancellationToken token = shutdown.Token;
 		if (previousToDispose != null)
 		{
-			try
-			{
-				await Task.Run(previousToDispose.Dispose).ConfigureAwait(false);
-			}
-			catch (Exception error)
-			{
-				AppLog.Failure("dispose_failed", error);
-			}
+			await TrackDisposal(previousToDispose).ConfigureAwait(false);
 		}
-		if (active != provider || token.IsCancellationRequested)
+		if (token.IsCancellationRequested || disposed)
+			return;
+		bool isCurrent = await Dispatcher.UIThread.InvokeAsync(() =>
+			!disposed && generation == switchGeneration && active == provider).GetTask().ConfigureAwait(false);
+		if (!isCurrent || token.IsCancellationRequested)
 			return;
 		try
 		{
@@ -649,51 +763,68 @@ internal sealed class AppController : IDisposable
 		}
 		catch (Exception error)
 		{
-			if (active != provider || disposed) return;
+			if (disposed || token.IsCancellationRequested) return;
 			AppLog.Failure("warmup_failed", error);
 
 			if (allowRollback && previousSettings != null)
 			{
-				AppLog.Event("config_rollback");
-				try
+				(IAnswerProvider Restored, int Generation)? rollback = await Dispatcher.UIThread.InvokeAsync<(IAnswerProvider, int)?>(() =>
 				{
-					var restored = CreateProvider(previousSettings);
-					settings = previousSettings;
-					provider = restored;
-					workflow.Switch(new SelectionSource(host.Handle), provider);
-					host.Rebind(previousSettings, SupportsScreenshots(previousSettings));
-					SyncHotkeysToWorkflow();
-					SetUnreadAlert("切换失败，已恢复上一配置");
-					Dispatcher.UIThread.Post(() =>
+					if (!switchCoordinator.IsCurrent(generation, active == provider, disposed, shutdown.IsCancellationRequested))
+						return null;
+					AppLog.Event("config_rollback", new { generation, errorType = error.GetType().Name,
+						engineFault = (error as EngineStartException)?.Fault });
+					try
 					{
+						var restored = CreateProvider(previousSettings);
+						int rollbackGen = switchCoordinator.Next();
+						LogProviderSwitch("rollback", rollbackGen, activeSettings, previousSettings, busy, clearedSafeCpu: false);
+						settings = previousSettings;
+						provider = restored;
+						workflow.Switch(new SelectionSource(host.Handle), provider);
+						host.Rebind(previousSettings, SupportsScreenshots(previousSettings));
+						SyncHotkeysToWorkflow();
+						SetUnreadAlert("切换失败，已恢复上一配置");
 						picker.Refresh();
 						trayMenu?.UpdateStatus(DisplayStatus);
-					});
-					await WarmUpAsync(restored, active, previousSettings, previousSettings: null, allowRollback: false).ConfigureAwait(false);
-					return;
-				}
-				catch (Exception rollbackError)
+						return (restored, rollbackGen);
+					}
+					catch (Exception rollbackError)
+					{
+						AppLog.Failure("rollback_failed", rollbackError);
+						return null;
+					}
+				}).GetTask().ConfigureAwait(false);
+
+				if (rollback is { } next)
 				{
-					AppLog.Failure("rollback_failed", rollbackError);
+					await WarmUpAsync(next.Restored, active, previousSettings, previousSettings: null, allowRollback: false, next.Generation).ConfigureAwait(false);
+					return;
 				}
 			}
 
-			status = "启动失败";
-			Dispatcher.UIThread.Post(() => trayMenu?.UpdateStatus(DisplayStatus));
-			host.UpdateTrayTooltip("离线答题 · 启动失败");
+			await Dispatcher.UIThread.InvokeAsync(() =>
+			{
+				if (disposed || generation != switchGeneration || active != provider) return;
+				status = "启动失败";
+				trayMenu?.UpdateStatus(DisplayStatus);
+				host.UpdateTrayTooltip("离线答题 · 启动失败");
+			}).GetTask().ConfigureAwait(false);
 			return;
 		}
-		if (active == provider && !token.IsCancellationRequested)
+		if (token.IsCancellationRequested || disposed) return;
+		await Dispatcher.UIThread.InvokeAsync(() =>
 		{
+			if (disposed || shutdown.IsCancellationRequested || generation != switchGeneration || active != provider) return;
 			if (allowRollback)
 			{
 				try { activeSettings.Save(AppSettings.ConfigPath); }
 				catch (Exception error) { AppLog.Failure("config_save_failed", error); }
 			}
 			status = SupportsScreenshots(settings) && host.ScreenshotBinding == null ? "截图键不可用" : "已就绪";
-			Dispatcher.UIThread.Post(() => { if (!busy) trayMenu?.UpdateStatus(DisplayStatus); });
+			if (!busy) trayMenu?.UpdateStatus(DisplayStatus);
 			if (unreadAlert == null) host.UpdateTrayTooltip("离线答题");
-		}
+		}).GetTask().ConfigureAwait(false);
 	}
 
 	private async Task AutoInstallStartupModelAsync(string modelFile)
@@ -766,11 +897,12 @@ internal sealed class AppController : IDisposable
 			{
 				IAnswerProvider previous = provider;
 				IAnswerProvider replacement = CreateProvider(settings);
+				int generation = switchCoordinator.Next();
 				provider = replacement;
 				workflow.Switch(new SelectionSource(host.Handle), provider);
 				status = "正在准备";
 				trayMenu?.UpdateStatus(DisplayStatus);
-				_ = WarmUpAsync(replacement, previous, settings, previousSettings: null, allowRollback: false);
+				_ = WarmUpAsync(replacement, previous, settings, previousSettings: null, allowRollback: false, generation);
 			}
 		});
 	}
@@ -802,9 +934,10 @@ internal sealed class AppController : IDisposable
 			{
 				IAnswerProvider previous = provider;
 				IAnswerProvider restored = CreateProvider(settings);
+				int generation = switchCoordinator.Next();
 				provider = restored;
 				workflow.Switch(new SelectionSource(host.Handle), provider);
-				_ = WarmUpAsync(restored, previous, settings, previousSettings: null, allowRollback: false);
+				_ = WarmUpAsync(restored, previous, settings, previousSettings: null, allowRollback: false, generation);
 			}
 			return error;
 		}
@@ -824,6 +957,7 @@ internal sealed class AppController : IDisposable
 				IAnswerProvider previous = provider;
 				settings = next;
 				IAnswerProvider replacement = CreateProvider(next);
+				int generation = switchCoordinator.Next();
 				provider = replacement;
 				workflow.Switch(new SelectionSource(host.Handle), provider);
 				host.Rebind(next, SupportsScreenshots(next));
@@ -831,7 +965,7 @@ internal sealed class AppController : IDisposable
 				status = "正在准备";
 				picker.Refresh();
 				trayMenu?.UpdateStatus(DisplayStatus);
-				_ = WarmUpAsync(replacement, previous, next, previousSettings: null, allowRollback: false);
+				_ = WarmUpAsync(replacement, previous, next, previousSettings: null, allowRollback: false, generation);
 			}
 			else
 			{
@@ -847,9 +981,10 @@ internal sealed class AppController : IDisposable
 		return null;
 	}
 
-	private void CloseApplication(bool restart)
+	private void CloseApplication(bool restart, string reason = "tray_menu")
 	{
 		if (disposed || shutdown.IsCancellationRequested) return;
+		closeReason = reason;
 		RestartRequested = restart;
 		Dispose();
 		lifetime.Shutdown();
@@ -867,13 +1002,33 @@ internal sealed class AppController : IDisposable
 		modelManager.Dispose();
 		workflow.ClearAll();
 		provider.Dispose();
+		Task[] draining;
+		lock (disposalLock) draining = pendingDisposals.ToArray();
+		bool drained = true;
+		if (draining.Length > 0)
+		{
+			try
+			{
+				drained = Task.WaitAll(draining, TimeSpan.FromSeconds(3));
+				if (!drained) AppLog.Event("dispose_drain_timeout", new { pending = draining.Length });
+			}
+			catch (Exception) { drained = false; }
+		}
+		pendingLoads.Clear(HostIdentity.Current.Id);
 		indexService.Dispose();
 		settingsWindow?.Close();
 		trayMenu?.DisposeMenu();
 		answerWindow?.DisposeWindow();
 		beadWindow?.Close();
 		host.Dispose();
-		shutdown.Dispose();
+		if (drained) shutdown.Dispose();
+		var endMem = HardwareProfile.ReadMemory();
+		AppLog.DurableEvent("session_end", new { host = HostIdentity.Current.Id, reason = closeReason, drained,
+			ramAvailableMib = endMem.AvailPhysMiB, commitAvailMib = endMem.AvailCommitMiB,
+			uptimeMs = Environment.TickCount64, RestartRequested });
+		// Compare against the last upload cursor and only flush when new complete lines exist.
+		logUploader?.FlushBeforeExit(closeReason == "windows_shutdown" ? TimeSpan.FromSeconds(1) : TimeSpan.FromSeconds(3));
+		logUploader?.Dispose();
 	}
 }
 

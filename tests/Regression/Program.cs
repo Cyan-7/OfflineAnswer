@@ -240,6 +240,29 @@ workflow.NavigateHistory(1);
 if (workflow.View.Phase != AnswerPhase.Failed || workflow.IsRunning)
 	throw new Exception($"History navigation resurrected Running state: {workflow.View.Phase}");
 
+// H14: Retrying a Complete record preserves the original answer even if the retry fails.
+fake.DeliveryResult = ClipboardWrite.Changed;
+fake.OnDeliver = null;
+fake.Response = "original-complete";
+fake.Input = new CapturedQuestion(new Question("complete-item"), 123, fakeClipSeq);
+await workflow.RunAsync(binding, _ => { }, default);
+if (workflow.View.Phase != AnswerPhase.Complete || workflow.View.Text != "original-complete")
+	throw new Exception("Setup for Complete retry test failed");
+fake.ThrowOnAnswer = new AnswerUnavailableException("retry failed");
+try
+{
+	await workflow.RerunCurrentAsync(_ => { }, default);
+	throw new Exception("Expected retry failure");
+}
+catch (AnswerUnavailableException) { }
+fake.ThrowOnAnswer = null;
+if (workflow.View.Phase != AnswerPhase.Failed)
+	throw new Exception("Retry failure did not mark new record as Failed");
+workflow.NavigateHistory(-1);
+if (workflow.View.Phase != AnswerPhase.Complete || workflow.View.Text != "original-complete")
+	throw new Exception("Retrying a Complete record overwrote the previous answer!");
+workflow.NavigateHistory(1);
+
 // P1-2: Delayed delivery after Clear() must NOT pollute another record or write after removal.
 var deliveryGate = new TaskCompletionSource<bool>();
 var deliveryStarted = new TaskCompletionSource<bool>();
@@ -510,6 +533,9 @@ await UpdateTests.RunAsync();
 
 // 13. Local model mirror manager: catalog, Range resume, slow-speed switch, cancel/resume, disk guard, lock-safe uninstall.
 await ModelManagerTests.RunAsync();
+
+// 14. Background incremental gzip log uploader.
+await LogUploadTests.RunAsync();
 
 Console.WriteLine("ALL REGRESSION TESTS PASSED: placement, side/dropdown placement, hardware, chunking, workflow safety, cross-target rerun, image byte caps, streaming coalescing benchmark, spring physics, OCR cache keys, budget trimming, rapid index toggle, log redaction, endpoint credentials, strict URLs, SSE completion, code formatter, draft merge, model options, rich text, clipboard fidelity, recovery, local data checks, auto-update, and model manager.");
 

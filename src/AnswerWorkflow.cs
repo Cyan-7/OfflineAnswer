@@ -517,9 +517,9 @@ internal sealed class AnswerWorkflow(
 		var replay = record.Captured with { Content = question, ClipboardVersion = freshClipVersion };
 
 		using var linked = CancellationTokenSource.CreateLinkedTokenSource(token);
-		if (record.Phase == AnswerPhase.Partial)
+		if (record.Phase is AnswerPhase.Partial or AnswerPhase.Complete)
 		{
-			// Keep the interrupted answer available even if its retry fails.
+			// Keep the previous answer available even if its retry fails or is cancelled.
 			record = PushRecord(Guid.NewGuid(), replay, provider.Descriptor);
 			replay = record.Captured;
 		}

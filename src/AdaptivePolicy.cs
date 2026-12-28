@@ -6,10 +6,12 @@ namespace OfflineAnswer;
 internal sealed record InferenceMetrics
 {
 	internal int PromptTokens, CachedTokens, EvaluatedTokens, GeneratedTokens, ThinkingChars, AnswerChars;
-	internal double PromptTps, GenTps, TotalMs;
+	internal int SseChunks, RawAnswerChars;
+	internal double PromptTps, GenTps, TotalMs, PromptEvalMs, PredictedMs;
 	internal double? FirstTokenMs, FirstAnswerMs, RequestFirstMs;
-	internal bool Retried, ColdStart;
+	internal bool Retried, ColdStart, ConciseVision, BareOptionNormalized;
 	internal int? OffloadedLayers;
+	internal string? StopReasonRaw;
 
 	internal void ReadTimings(JsonElement root)
 	{
@@ -31,6 +33,8 @@ internal sealed record InferenceMetrics
 		GeneratedTokens = (int)Number(t, "predicted_n", GeneratedTokens);
 		PromptTps = Number(t, "prompt_per_second", PromptTps);
 		GenTps = Number(t, "predicted_per_second", GenTps);
+		PromptEvalMs = Number(t, "prompt_ms", PromptEvalMs);
+		PredictedMs = Number(t, "predicted_ms", PredictedMs);
 	}
 }
 

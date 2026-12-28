@@ -35,7 +35,14 @@ internal static class InferenceTrace
 			AppLog.Event("generation", new
 			{
 				load, number, budget, temperature, http = Http, finish = token.IsCancellationRequested ? GenerationMonitor.CancellationReason.ToString() : Finish,
+				finishReason = m.StopReasonRaw,
+				conciseVision = m.ConciseVision,
+				bareOptionNormalized = m.BareOptionNormalized ? true : (bool?)null,
+				rawAnswerChars = m.BareOptionNormalized ? (int?)m.RawAnswerChars : null,
+				sseChunks = m.SseChunks > 0 ? (int?)m.SseChunks : null,
 				elapsedMs = timer.ElapsedMilliseconds, m.FirstTokenMs, m.FirstAnswerMs,
+				promptMs = m.PromptEvalMs > 0 ? (double?)m.PromptEvalMs : null,
+				predictedMs = m.PredictedMs > 0 ? (double?)m.PredictedMs : null,
 				promptTokens = m.PromptTokens > 0 ? (int?)m.PromptTokens : null,
 				cachedTokens = m.PromptTokens > 0 || m.EvaluatedTokens > 0 ? (int?)m.CachedTokens : null,
 				evaluatedTokens = m.PromptTokens > 0 || m.EvaluatedTokens > 0 ? (int?)m.EvaluatedTokens : null,

@@ -18,6 +18,8 @@ internal sealed class Win32MessageHost : IDisposable
 	private const string WindowClassName = "OfflineAnswer_MsgHost_Class";
 	private const uint WsExToolWindow = 0x00000080;
 	private const uint WsExNoActivate = 0x08000000;
+	private const int WmQueryEndSession = 0x0011;
+	private const int WmEndSession = 0x0016;
 	private const int WmHotkey = 0x0312;
 	private const int WmTrayCallback = 0x8001; // WM_APP + 1
 	private const int WmLButtonUp = 0x0202;
@@ -61,6 +63,7 @@ internal sealed class Win32MessageHost : IDisposable
 	private readonly Action<HotkeyAction, HotkeyBinding> onHotkey;
 	private readonly Action<Point> onTrayLeftClick;
 	private readonly Action<Point> onTrayRightClick;
+	private readonly Action? onSessionEnding;
 	private readonly string iconPath;
 	private nint trayIconHandle;
 	private bool trayCreated;
@@ -84,12 +87,14 @@ internal sealed class Win32MessageHost : IDisposable
 		string iconPath,
 		Action<HotkeyAction, HotkeyBinding> onHotkey,
 		Action<Point> onTrayLeftClick,
-		Action<Point> onTrayRightClick)
+		Action<Point> onTrayRightClick,
+		Action? onSessionEnding = null)
 	{
 		this.iconPath = iconPath;
 		this.onHotkey = onHotkey;
 		this.onTrayLeftClick = onTrayLeftClick;
 		this.onTrayRightClick = onTrayRightClick;
+		this.onSessionEnding = onSessionEnding;
 		wndProcDelegate = WndProc;
 		taskbarCreatedMessage = RegisterWindowMessageW("TaskbarCreated");
 
@@ -282,6 +287,13 @@ internal sealed class Win32MessageHost : IDisposable
 	{
 		if (!disposed)
 		{
+			if (msg == WmQueryEndSession)
+				return 1;
+			if (msg == WmEndSession)
+			{
+				if (wParam != 0) onSessionEnding?.Invoke();
+				return 0;
+			}
 			if (msg == WmHotkey && !recording)
 			{
 				int id = wParam.ToInt32();

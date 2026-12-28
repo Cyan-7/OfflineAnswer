@@ -63,23 +63,37 @@ internal sealed class GenerationMonitor : IDisposable
 		if (!string.IsNullOrWhiteSpace(text)) timer.Change(gap, Timeout.InfiniteTimeSpan);
 	}
 
-	// Only inspect a bounded suffix of public prose. Repeated rows of numbers,
-	// diagrams and program statements are common legitimate answers.
+	// Structured output often repeats legitimately. Require a much longer
+	// exact cycle for lists, calculations, code and tabular data.
 	internal bool Repeats(StringBuilder text)
 	{
 		if (text.Length < 128 || text.Length - lastChecked < 16) return false;
 		lastChecked = text.Length;
-		int count = Math.Min(text.Length, 1536);
+		int count = Math.Min(text.Length, 384 * 12);
 		var tail = text.ToString(text.Length - count, count).AsSpan();
-		for (int period = 1; period <= Math.Min(384, count / 4); period++)
+		int maxPeriod = Math.Min(384, count / 4);
+		Span<bool> skipMultiple = stackalloc bool[385];
+		for (int period = 1; period <= maxPeriod; period++)
 		{
+			if (skipMultiple[period]) continue;
 			int size = period * Math.Max(4, (128 + period - 1) / period);
 			if (size > count || !tail[^size..^period].SequenceEqual(tail[^(size - period)..])) continue;
 			var unit = tail[^period..];
-			if (unit.IndexOfAny("|{}[];\u0060\t=<>") >= 0) continue;
 			int letters = 0;
 			foreach (char c in unit) if (char.IsLetter(c)) letters++;
-			if (letters >= Math.Min(4, period) && letters * 2 >= period) return true;
+			if (unit.IndexOfAny("|{}[];\u0060\t=<>") < 0 &&
+				letters >= Math.Min(4, period) && letters * 2 >= period) return true;
+
+			// The shortest cycle also matches its multiples. Classify only that cycle,
+			// so a repeated single row cannot masquerade as a multi-line block.
+			int minimum = letters == 0 || unit.Contains('|') ||
+				(unit.IndexOfAny(";{}") >= 0 && unit.Count('\n') <= 1) ? 2048 : 512;
+			size = period * Math.Max(12, (minimum + period - 1) / period);
+			if (size <= count && tail[^size..^period].SequenceEqual(tail[^(size - period)..])) return true;
+			// Skip integer multiples of this base cycle so a single-line block cannot
+			// masquerade as a multi-line cycle, while independent periods remain testable.
+			for (int multiple = period * 2; multiple <= maxPeriod; multiple += period)
+				skipMultiple[multiple] = true;
 		}
 		return false;
 	}

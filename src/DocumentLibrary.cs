@@ -88,6 +88,8 @@ internal sealed class DocumentLibrary
 
     internal async Task RefreshAsync(CancellationToken cancellation)
     {
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        bool changed = false;
         Volatile.Write(ref status, Status with { Indexing = true });
         try
         {
@@ -95,7 +97,6 @@ internal sealed class DocumentLibrary
             var current = new DirectoryInfo(directory).EnumerateFiles("*", options).Where(file =>
                 file.Extension.ToLowerInvariant() is ".txt" or ".md" or ".docx" or ".pdf"
                 && !file.Name.StartsWith('~')).ToArray();
-            bool changed = false;
             var names = current.Select(file => file.FullName).ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach (string removed in files.Keys.Where(path => !names.Contains(path)).ToArray())
             {
@@ -166,6 +167,9 @@ internal sealed class DocumentLibrary
         {
             var snap = Volatile.Read(ref snapshot);
             Volatile.Write(ref status, new(files.Count, snap.Passages.Length, failures.Count, false));
+            if (changed)
+                AppLog.Event("library_indexed", new { indexedFiles = files.Count, passageCount = snap.Passages.Length,
+                    failedFiles = failures.Count, elapsedMs = timer.ElapsedMilliseconds });
         }
     }
 

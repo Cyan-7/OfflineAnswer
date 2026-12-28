@@ -5,7 +5,7 @@ using System.Text.Json;
 
 namespace OfflineAnswer;
 
-internal enum EngineFault { Unknown, Memory, FlashAttention, Device, Model, Timeout }
+internal enum EngineFault { Unknown, Memory, FlashAttention, Device, Model, Timeout, Projector }
 
 internal sealed record FailureWindow(EngineFault Reason, int Count, long AvailableMiB, DateTimeOffset Until)
 {
@@ -26,10 +26,10 @@ internal sealed record FailureWindow(EngineFault Reason, int Count, long Availab
 internal sealed class RuntimeProfileStore(string root)
 {
 	internal const string FileName = "runtime-profile.json";
-	private sealed class Snapshot
+	internal sealed class Snapshot
 	{
 		public int Schema { get; set; } = 2;
-		public int PolicyVersion { get; set; } = 2;
+		public int PolicyVersion { get; set; } = 3;
 		public Dictionary<string, PerformanceHistory> Runs { get; set; } = [];
 		public Dictionary<string, FailureWindow> Faults { get; set; } = [];
 	}
@@ -39,20 +39,33 @@ internal sealed class RuntimeProfileStore(string root)
 	private DateTimeOffset lastWrite;
 	private bool dirty;
 	private bool readOnly;
-	private Snapshot Data => snapshot ??= Load();
+	private Snapshot Data
+	{
+		get
+		{
+			if (snapshot != null) return snapshot;
+			snapshot = Load(out bool migrated);
+			if (migrated) Flush();
+			return snapshot;
+		}
+	}
 
 	internal static string Hash(string value) =>
 		Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)))[..32];
 
 	internal static string EnvironmentKey(string engine, string weights, string projector, CpuTopology cpu,
-		bool removable, int context)
+		bool removable, int context) =>
+		EnvironmentKey(engine, weights, projector, cpu, removable, context, HostIdentity.Current.Id);
+
+	internal static string EnvironmentKey(string engine, string weights, string projector, CpuTopology cpu,
+		bool removable, int context, string hostId)
 	{
 		static string Stamp(string path)
 		{
 			var f = new FileInfo(path);
 			return f.Exists ? $"{f.Name}|{f.Length}|{f.LastWriteTimeUtc.Ticks}" : "-";
 		}
-		string hardware = $"{Environment.GetEnvironmentVariable("PROCESSOR_IDENTIFIER")}|{cpu}|{GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / (256L << 20)}";
+		string hardware = $"{hostId}|{Environment.GetEnvironmentVariable("PROCESSOR_IDENTIFIER")}|{cpu}|{GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / (256L << 20)}";
 		return Hash($"{hardware}|{Stamp(Path.Combine(engine, "llama-server-impl.dll"))}|{Stamp(Path.Combine(engine, "llama-server.exe"))}|{Stamp(weights)}|{Stamp(projector)}|{removable}|{context}");
 	}
 
@@ -130,8 +143,9 @@ internal sealed class RuntimeProfileStore(string root)
 		if (changed || history.Completed == 3 || history.Updated - lastWrite >= TimeSpan.FromSeconds(20)) Flush();
 	}
 
-	private Snapshot Load()
+	private Snapshot Load(out bool migrated)
 	{
+		migrated = false;
 		try
 		{
 			if (!File.Exists(path)) return new();
@@ -145,18 +159,27 @@ internal sealed class RuntimeProfileStore(string root)
 				string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase)).Value is { ValueKind: JsonValueKind.Number } n
 				&& n.TryGetInt32(out int value) ? value : 0;
 			int schema = Version("Schema"), policy = Version("policy_version");
-			if (schema > 2 || policy > 2) { readOnly = true; return new(); }
+			if (schema > 2 || policy > 3) { readOnly = true; return new(); }
 			var data = root.Deserialize<Snapshot>(AppSettings.JsonOptions);
 			if (schema is not (1 or 2) || data is not { Runs: not null, Faults: not null }) return new();
 			var now = DateTimeOffset.UtcNow;
-			if (schema != 2 || policy != 2) data.Runs.Clear(); // Only launch fault keys retain their meaning.
-			data.Schema = data.PolicyVersion = 2;
+			if (schema != 2 || policy != 3)
+			{
+				// Prior policy versions lacked per-host isolation; discard runs and faults so
+				// cross-machine entries from identical-spec PCs cannot contaminate scheduling.
+				data.Runs.Clear();
+				data.Faults.Clear();
+				migrated = true;
+			}
+			data.Schema = 2;
+			data.PolicyVersion = 3;
 			DateTimeOffset Clamp(DateTimeOffset t) => t > now ? now : t;
 			bool Future(PerformanceHistory h) => new[] { h.Updated, h.LastValid, h.LastChange, h.LastPrompt, h.LastStall }
 				.Any(t => t > now.AddDays(1));
 			// Preserve the original file on a machine with a grossly incorrect clock.
 			if (data.Runs.Values.Any(h => h != null && Future(h)) || data.Faults.Values.Any(f => f?.Until > now.AddDays(8)))
 				readOnly = true;
+			if (migrated && !readOnly) dirty = true;
 			data.Runs = data.Runs.Where(p => p.Key.Length == 32 && p.Value is { IsSane: true } h && !Future(h))
 				.OrderByDescending(p => p.Value.Updated).Take(96).ToDictionary(p => p.Key, p =>
 				{

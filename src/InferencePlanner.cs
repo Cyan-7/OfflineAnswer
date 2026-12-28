@@ -29,7 +29,7 @@ internal static class InferencePlanner
 	internal static List<PlanCandidate> Candidates(IReadOnlyList<GpuProbe> devices, bool hasVulkan,
 		CpuTopology cpu, int threads, bool removable, long ram, long weights, long projector,
 		int context, string mode, string machine, bool image, RuntimeProfileStore profiles, DateTimeOffset now,
-		string modelFile = "", Action<PlanCandidate, string>? explain = null)
+		string modelFile = "", Action<PlanCandidate, string>? explain = null, long? availCommitMiB = null)
 	{
 		// The smaller bundled model needs more reasoning headroom to finish
 		// multi-step tasks. Never infer a question's difficulty from its wording.
@@ -46,13 +46,13 @@ internal static class InferencePlanner
 				gpu is { IsDiscrete: true } ? gpu.FreeVramMiB : ram);
 		}
 		var cpuPlan = Make(HardwareProfile.PlanFor(null, hasVulkan, removable, ram, weights, context,
-			devices.Count == 0 ? mode : "cpu", projector), null);
+			devices.Count == 0 ? mode : "cpu", projector, availCommitMiB), null);
 		if (mode == "cpu") return [cpuPlan];
 
 		var candidates = new List<PlanCandidate>();
 		foreach (var gpu in devices.OrderByDescending(g => g.IsDiscrete).ThenByDescending(g => g.SafeVramMiB))
 		{
-			var primary = HardwareProfile.PlanFor(gpu, hasVulkan, removable, ram, weights, context, mode, projector);
+			var primary = HardwareProfile.PlanFor(gpu, hasVulkan, removable, ram, weights, context, mode, projector, availCommitMiB);
 			if (!primary.UseGpu)
 			{
 				explain?.Invoke(Make(primary, gpu), hasVulkan ? "memory_guard" : "no_vulkan");
@@ -105,11 +105,17 @@ internal static class InferencePlanner
 				}
 			}
 			var first = ordered.FirstOrDefault();
-			bool explore = first?.Gpu is { IsDiscrete: false } &&
-				!profiles.Blocked(cpuPlan.Fault(EngineFault.Unknown, image), cpuPlan.AvailableMiB, now) &&
-				PreferCpu(Read(first), Read(cpuPlan), now);
+			bool cpuAllowed = !profiles.Blocked(cpuPlan.Fault(EngineFault.Unknown, image), cpuPlan.AvailableMiB, now);
+			bool exploreIntegrated = first?.Gpu is { IsDiscrete: false } &&
+				cpuAllowed && PreferCpu(Read(first), Read(cpuPlan), now);
+			bool exploreConstrainedDiscrete = first?.Gpu is { IsDiscrete: true } &&
+				first.Plan.Tier != AccelerationTier.HighVram &&
+				cpuAllowed && PreferCpu(Read(first), Read(cpuPlan), now);
+			bool explore = exploreIntegrated || exploreConstrainedDiscrete;
 			ordered.Insert(explore ? 0 : ordered.Count, cpuPlan);
-			explain?.Invoke(cpuPlan, explore ? "slow_igpu_or_stall" : "fallback");
+			explain?.Invoke(cpuPlan, exploreIntegrated ? "slow_igpu_or_stall"
+				: exploreConstrainedDiscrete ? "slow_constrained_dgpu_or_stall"
+				: "fallback");
 		}
 		return ordered;
 	}
@@ -144,6 +150,10 @@ internal static class InferencePlanner
 	internal static EngineFault Classify(string diagnostic)
 	{
 		string d = diagnostic.ToLowerInvariant();
+		if ((d.Contains("mmproj") || d.Contains("mtmd") || d.Contains("clip_model") || d.Contains("clip")) &&
+			(d.Contains("fail") || d.Contains("invalid") || d.Contains("error") || d.Contains("unexpected") ||
+			 d.Contains("cannot") || d.Contains("unable") || d.Contains("unknown")))
+			return EngineFault.Projector;
 		if (d.Contains("invalid magic") || d.Contains("invalid gguf") || d.Contains("unexpected end of file") ||
 			d.Contains("unknown model architecture") || d.Contains("failed to open gguf") || d.Contains("tensor data is not within"))
 			return EngineFault.Model;
@@ -161,7 +171,7 @@ internal static class InferencePlanner
 
 	internal static bool SkipAfter(PlanCandidate failed, PlanCandidate next, EngineFault fault)
 	{
-		if (fault == EngineFault.Model) return true;
+		if (fault is EngineFault.Model or EngineFault.Projector) return true;
 		if (fault == EngineFault.Timeout) return next.Plan.UseGpu;
 		if (next.Gpu?.Device != failed.Gpu?.Device || next.Gpu?.DeviceId != failed.Gpu?.DeviceId) return false;
 		return fault switch

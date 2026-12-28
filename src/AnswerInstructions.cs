@@ -27,16 +27,28 @@ internal static class AnswerInstructions
 			throw new AnswerUnavailableException("截图过大，请缩小选区。");
 	}
 
-	internal static object[] Messages(Question question, string reference = "", bool compact = false, bool local = false)
+	// Only normalize a complete one-line answer. Never choose among letters
+	// in an explanation, a multi-question response or an interrupted stream.
+	internal static string? BareOption(string answer)
+	{
+		if (answer.Length is < 3 or > 16) return null;
+		var match = System.Text.RegularExpressions.Regex.Match(answer, @"\A[ \t]*[1-9][0-9]{0,2}[.．、][ \t]*([A-H])[ \t\r\n]*\z");
+		return match.Success ? match.Groups[1].Value : null;
+	}
+
+	internal static object[] Messages(Question question, string reference = "", bool compact = false, bool local = false, bool conciseVision = false)
 	{
 		string input = question.Text;
 		bool image = !question.Image.IsEmpty;
 		string system = local && image ? LocalVision : General;
 		if (image)
 		{
+			if (local && conciseVision)
+				system = "按原题指定的语言、方法和格式直接作答。多道题按题号分行作答，不要遗漏。单选只输出一个大写字母，多选只输出字母组合。简答只列要点，综合题给出过程和结果，明确要求解释时按要求作答。";
 			system += "\n结合原图中的文字、图形、表格和符号作答。看不清时指出具体位置。";
 			if (string.IsNullOrWhiteSpace(input) || input == ScreenshotLabel)
-				input = local ? "独立解答图中题目，忽略已选标记。选择题只写正确选项字母。简答题只列要点。综合题按小问用紧凑表格或算式列出过程，再给结果。若只有片段，请说明含义或求出结果。"
+				input = local && conciseVision ? "先看清图中有几道题，分别作答，忽略已有勾选。只有一道选择题时只输出正确选项字母，不带题号，不解释。有多道题时逐题按题号换行。简答只列要点，综合题给出过程和结果，只有片段时说明含义或求结果。"
+					: local ? "独立解答图中题目，忽略已选标记。选择题只写正确选项字母。简答题只列要点。综合题按小问用紧凑表格或算式列出过程，再给结果。若只有片段，请说明含义或求出结果。"
 					: "独立解答图中题目，忽略已有勾选，遵循题目要求。";
 		}
 		if (reference.Length > 0)

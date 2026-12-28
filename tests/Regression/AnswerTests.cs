@@ -58,6 +58,39 @@ internal static class AnswerTests
 		finally { temp.Delete(true); }
 	}
 
+	private static async Task CheckVisionSwitchAsync(Question image)
+	{
+		var folder = Directory.CreateTempSubdirectory("oa-switch-");
+		var slot = new EngineSlot();
+		var prefs = new VisionPreference { LastWasImage = true };
+		LocalModel? active = null;
+		try
+		{
+			using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+			foreach (var file in new[] { AppSettings.SmallModel, AppSettings.DefaultModel, AppSettings.SmallModel })
+			{
+				var old = active;
+				active = new LocalModel(RuntimeDirectory, new AppSettings { ActiveModel = file, RetrievalEnabled = false })
+				{
+					Slot = slot, Profiles = new(folder.FullName), Preference = prefs
+				};
+				var start = active.WaitUntilReadyAsync(limit.Token);
+				// Simulate a hotkey arriving during a switch, before old-provider cleanup.
+				if (old != null)
+				{
+					await Task.Delay(100);
+					old.Dispose();
+				}
+				var address = await start;
+				string result = await AnswerStream.CollectAsync(active.StreamAsync(image, limit.Token), limit.Token);
+				if (!result.Contains("56") || address != await active.WaitUntilReadyAsync(limit.Token))
+					throw new Exception("Unexpected restart or answer after model switch: " + file);
+			}
+			Console.WriteLine("Shared engine slot and visual warmup passed: 2B -> 4B -> 2B.");
+		}
+		finally { active?.Dispose(); folder.Delete(true); }
+	}
+
 	internal static async Task VisionSmokeAsync()
 	{
 		using var bitmap = new SKBitmap(600, 140);
@@ -95,6 +128,7 @@ internal static class AnswerTests
 		}
 		if (failures.Count > 0) throw new Exception("Screenshot calculation failed for " + string.Join(", ", failures));
 		await CheckVisionFallbackAsync();
+		await CheckVisionSwitchAsync(image);
 	}
 
 	private static async Task CheckImageRetrieval()
@@ -201,6 +235,19 @@ internal static class AnswerTests
 			content[1].GetProperty("image_url").GetProperty("url").GetString() != "data:image/png;base64,AQID")
 			throw new Exception("Vision must receive original pixels and text in a single request");
 
+		var defaultShot = new Question(AnswerInstructions.ScreenshotLabel, new byte[] {1, 2, 3}, "image/png");
+		foreach (string reply in new[] { "2. B", "3、D", "1.A\n2.B", "A. 错误，选 B", "2. ABC", "3.14", "A", "2. B 和 C" })
+		{
+			var handler = new Replies(("stop", reply));
+			string expected = reply switch { "2. B" => "B", "3、D" => "D", _ => reply };
+			if (await Ask(handler, defaultShot, model: AppSettings.SmallModel) != expected ||
+				handler.Requests.Single().TryGetProperty("grammar", out _))
+				throw new Exception("Only an unambiguous, completed numbered option may lose its number.");
+		}
+		if (await Ask(new Replies(("stop", "2. B")), defaultShot, model: AppSettings.DefaultModel) != "2. B" ||
+			await Ask(new Replies(("stop", "2. B")), defaultShot with { Text = "按题号回答" }, model: AppSettings.SmallModel) != "2. B" ||
+			await Ask(new Replies(("stop", "2. B")), defaultShot, model: @"C:\models\" + AppSettings.SmallModel) != "B")
+			throw new Exception("Unexpected answer formatting outside the default small-model screenshot path");
 		var tuned = new Replies(("stop", "complete"));
 		var screenshot = new Replies(("stop", "complete"));
 		using (var client = new HttpClient(screenshot))
@@ -253,11 +300,11 @@ internal static class AnswerTests
 		}
 	}
 
-	private static async Task<string> Ask(Replies handler, Question question, string reference = "")
+	private static async Task<string> Ask(Replies handler, Question question, string reference = "", string model = "model")
 	{
 		using var client = new HttpClient(handler);
 		string answer = "";
-		await LocalInference.RunAsync(client, new Uri("http://127.0.0.1/"), "model", 8192, question, reference,
+		await LocalInference.RunAsync(client, new Uri("http://127.0.0.1/"), model, 8192, question, reference,
 			chunk => { answer = chunk.ReplaceText ?? answer + chunk.Delta; return ValueTask.CompletedTask; }, default);
 		return answer;
 	}

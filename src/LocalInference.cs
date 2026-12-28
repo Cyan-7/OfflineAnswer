@@ -24,6 +24,8 @@ internal static class LocalInference
 		int? reasoningBudget = null, CancellationToken exited = default, bool recovering = false, double? temperature = null, int seed = 42,
 		TimeProvider? clock = null, string? load = null)
 	{
+		bool conciseVision = !question.Image.IsEmpty && (string.IsNullOrWhiteSpace(question.Text) || question.Text == AnswerInstructions.ScreenshotLabel)
+			&& string.Equals(Path.GetFileName(model), AppSettings.SmallModel, StringComparison.OrdinalIgnoreCase);
 		long started = Stopwatch.GetTimestamp();
 		for (int attempt = recovering ? 1 : 0; attempt < 2; attempt++)
 		{
@@ -43,7 +45,7 @@ internal static class LocalInference
 			var body = new
 			{
 				model,
-				messages = AnswerInstructions.Messages(question, reference, retry, local: true),
+				messages = AnswerInstructions.Messages(question, reference, retry, local: true, conciseVision: conciseVision),
 				chat_template_kwargs = new { enable_thinking = budget > 0 },
 				reasoning_budget_tokens = budget,
 				max_tokens = context,
@@ -60,6 +62,7 @@ internal static class LocalInference
 			};
 			long sent = Stopwatch.GetTimestamp();
 			using var trace = new InferenceTrace.Attempt(attempt + 1, budget, body.temperature, token, load);
+			trace.Metrics.ConciseVision = conciseVision;
 			using var monitor = new GenerationMonitor(token, exited, clock);
 			try
 			{
@@ -82,6 +85,13 @@ internal static class LocalInference
 				switch (result.Status)
 				{
 					case SseFinishStatus.Stop when !empty:
+						trace.Metrics.RawAnswerChars = result.Content.Length;
+						if (conciseVision && AnswerInstructions.BareOption(result.Content) is { } option)
+						{
+							trace.Metrics.BareOptionNormalized = true;
+							trace.Metrics.AnswerChars = option.Length;
+							await emit(new(ReplaceText: option)).ConfigureAwait(false);
+						}
 						var completed = result.Metrics with { Retried = retry };
 						if (retry)
 						{

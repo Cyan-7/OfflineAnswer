@@ -106,12 +106,27 @@ internal static class Program
 				Environment.SetEnvironmentVariable("TMP", fullName);
 			}
 			AppSettings settings = AppSettings.Load();
-			bool restartRequested = RunTray(settings, disableAutoUpdate, disableAutoModelDownload);
+			var pendingProcess = ParsePendingProcess(args);
+			var (restartRequested, restartPending) = RunTray(settings, disableAutoUpdate, disableAutoModelDownload, pendingProcess);
 			if (restartRequested)
 			{
+				string[] restartArgs = StripPendingProcessArgs(args);
+				if (restartPending is { State: not EngineExitState.Confirmed } unconfirmed)
+				{
+					if (unconfirmed.Pid is int pid && unconfirmed.StartTicks is long startTicks)
+					{
+						AppLog.DurableEvent("restart_pending_engine_handoff", new { pid, state = unconfirmed.State });
+						restartArgs = [.. restartArgs, "--wait-pid", pid.ToString(), "--wait-start", startTicks.ToString()];
+					}
+					else
+					{
+						AppLog.DurableEvent("restart_blocked_unconfirmed_exit", new { state = unconfirmed.State });
+						return 1;
+					}
+				}
 				instanceMutex.ReleaseMutex();
 				ownsInstanceMutex = false;
-				Restart(args);
+				Restart(restartArgs);
 			}
 			return 0;
 		}
@@ -127,7 +142,41 @@ internal static class Program
 		}
 	}
 
-	private static bool RunTray(AppSettings settings, bool disableAutoUpdate, bool disableAutoModelDownload)
+	internal static (int Pid, long StartTimeUtcTicks)? ParsePendingProcess(string[] args)
+	{
+		int? pid = null;
+		long? startTicks = null;
+		for (int i = 0; i + 1 < args.Length; i++)
+		{
+			if (args[i].Equals("--wait-pid", StringComparison.OrdinalIgnoreCase) && int.TryParse(args[i + 1], out int parsedPid) && parsedPid > 0)
+				pid = parsedPid;
+			else if (args[i].Equals("--wait-start", StringComparison.OrdinalIgnoreCase) && long.TryParse(args[i + 1], out long parsedStart) && parsedStart > 0)
+				startTicks = parsedStart;
+		}
+		return pid.HasValue && startTicks.HasValue ? (pid.Value, startTicks.Value) : null;
+	}
+
+	private static string[] StripPendingProcessArgs(string[] args)
+	{
+		var cleaned = new List<string>(args.Length);
+		for (int i = 0; i < args.Length; i++)
+		{
+			if ((args[i].Equals("--wait-pid", StringComparison.OrdinalIgnoreCase) || args[i].Equals("--wait-start", StringComparison.OrdinalIgnoreCase))
+				&& i + 1 < args.Length)
+			{
+				i++;
+				continue;
+			}
+			cleaned.Add(args[i]);
+		}
+		return cleaned.ToArray();
+	}
+
+	private static (bool RestartRequested, (int? Pid, long? StartTicks, EngineExitState State)? Pending) RunTray(
+		AppSettings settings,
+		bool disableAutoUpdate,
+		bool disableAutoModelDownload,
+		(int Pid, long StartTimeUtcTicks)? pendingProcess)
 	{
 		var lifetime = new ClassicDesktopStyleApplicationLifetime
 		{
@@ -146,9 +195,17 @@ internal static class Program
 				})
 				.SetupWithLifetime(lifetime);
 
-			controller = new AppController(settings, lifetime, disableAutoUpdate, disableAutoModelDownload);
+			controller = new AppController(settings, lifetime, disableAutoUpdate, disableAutoModelDownload, pendingProcess);
 			lifetime.Start(Array.Empty<string>());
-			return controller.RestartRequested;
+			bool restart = controller.RestartRequested;
+			(int? Pid, long? StartTicks, EngineExitState State)? pending = null;
+			if (restart)
+			{
+				try { controller.SharedEngineSlot.WaitForExitAsync(TimeSpan.FromSeconds(5), CancellationToken.None).GetAwaiter().GetResult(); }
+				catch (EngineBusyException) { }
+				pending = controller.SharedEngineSlot.CurrentPendingProcess();
+			}
+			return (restart, pending);
 		}
 		catch (Exception error)
 		{

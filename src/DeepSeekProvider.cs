@@ -145,34 +145,63 @@ internal sealed class DeepSeekProvider : IStreamingAnswerProvider
 		});
 
 		await emit(new AnswerChunk(Stage: "连接中")).ConfigureAwait(false);
+		long started = System.Diagnostics.Stopwatch.GetTimestamp();
+		int? httpStatus = null;
+		string finish = "interrupted";
+		var metrics = new InferenceMetrics();
 		using var monitor = new GenerationMonitor(token);
 		try
 		{
 			using var response = await SendAsync(request, monitor.Token).ConfigureAwait(false);
+			httpStatus = (int)response.StatusCode;
 			using var stream = await response.Content.ReadAsStreamAsync(monitor.Token).ConfigureAwait(false);
 			var result = await SseChatStream.ReadAsync(
 				stream,
 				emit,
-				monitor.Token, monitor: monitor).ConfigureAwait(false);
+				monitor.Token, started, metrics, monitor: monitor).ConfigureAwait(false);
 
 			switch (result.Status)
 			{
 				case SseFinishStatus.Stop:
 					if (string.IsNullOrWhiteSpace(result.Content))
+					{
+						finish = GenerationEndReason.EmptyResponse.ToString();
 						throw new GenerationInterrupted(GenerationEndReason.EmptyResponse);
+					}
+					finish = GenerationEndReason.Completed.ToString();
 					break;
 				case SseFinishStatus.Length:
+					finish = GenerationEndReason.LengthLimitUnknown.ToString();
 					throw new GenerationInterrupted(GenerationEndReason.LengthLimitUnknown);
 				case SseFinishStatus.OtherReason:
+					finish = "other_reason";
 					throw new AnswerUnavailableException("回答未完成，请调整题目后重试。");
 				default:
+					finish = GenerationEndReason.TransportInterrupted.ToString();
 					throw new AnswerUnavailableException("连接中断，回答未完成，请重试。");
 			}
 		}
 		catch (Exception ex) when (monitor.Token.IsCancellationRequested && !token.IsCancellationRequested &&
 			ex is OperationCanceledException or IOException or HttpRequestException)
 		{
+			finish = GenerationEndReason.Stalled.ToString();
 			throw new GenerationInterrupted(GenerationEndReason.Stalled);
+		}
+		finally
+		{
+			AppLog.Event("online_generation", new
+			{
+				isLoopback = AppSettings.IsLoopbackHttpUrl(endpoint),
+				image = !question.Image.IsEmpty, imageBytes = question.Image.Length,
+				http = httpStatus, finish = token.IsCancellationRequested ? GenerationMonitor.CancellationReason.ToString() : finish,
+				finishReason = metrics.StopReasonRaw,
+				elapsedMs = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds,
+				metrics.FirstTokenMs, metrics.FirstAnswerMs,
+				sseChunks = metrics.SseChunks > 0 ? (int?)metrics.SseChunks : null,
+				metrics.ThinkingChars, metrics.AnswerChars,
+				promptTokens = metrics.PromptTokens > 0 ? (int?)metrics.PromptTokens : null,
+				generatedTokens = metrics.GeneratedTokens > 0 ? (int?)metrics.GeneratedTokens : null
+			});
 		}
 	}
 

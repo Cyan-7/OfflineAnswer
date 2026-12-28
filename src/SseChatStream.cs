@@ -48,6 +48,7 @@ internal static class SseChatStream
 			if (data.Length == 0) continue;
 
 			using var json = JsonDocument.Parse(data);
+			metrics.SseChunks++;
 			// llama-server can put usage and timings in a separate, empty choices chunk.
 			if (requestStart != 0) metrics.ReadTimings(json.RootElement);
 			if (!json.RootElement.TryGetProperty("choices", out var choices)
@@ -63,7 +64,10 @@ internal static class SseChatStream
 			{
 				string? value = reason.GetString();
 				if (!string.IsNullOrEmpty(value))
+				{
 					finishReason = value;
+					metrics.StopReasonRaw = value;
+				}
 			}
 
 			if (choice.TryGetProperty("delta", out var delta) && delta.ValueKind == JsonValueKind.Object)

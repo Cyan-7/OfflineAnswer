@@ -5,13 +5,404 @@ using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using Microsoft.Win32.SafeHandles;
 
 namespace OfflineAnswer;
+
+internal enum EngineExitState { Confirmed, Pending, Unknown, TimedOut }
+
+internal enum EngineLoadPhase { Spawning, VulkanInit, LoadingModel, OffloadingLayers, LoadingProjector, AllocatingKv, Listening }
 
 internal sealed class EngineStartException(EngineFault fault, string message, int? exitCode = null) : Exception(message)
 {
 	internal int? ExitCode { get; } = exitCode;
 	internal EngineFault Fault { get; } = fault;
+}
+
+internal sealed class EngineBusyException(EngineExitState state, string message) : AnswerUnavailableException(message)
+{
+	internal EngineExitState State { get; } = state;
+}
+
+internal sealed class EngineExitHandle
+{
+	private readonly object sync = new();
+	private readonly bool hasExitTask;
+	private readonly bool hasProcessProbe;
+	private SafeProcessHandle? processHandle;
+	private EngineExitState state;
+	private long confirmedTimestamp;
+
+	internal Task ExitTask { get; }
+	internal int? Pid { get; }
+	internal long? StartTimeUtcTicks { get; }
+	internal string? AdapterKey { get; }
+	internal Func<bool?> ProbeAlive { get; }
+
+	internal EngineExitState State { get { lock (sync) return state; } }
+	internal long ConfirmedTimestamp { get { lock (sync) return confirmedTimestamp; } }
+
+	private EngineExitHandle(
+		EngineExitState initialState,
+		Task exitTask,
+		bool hasExitTask,
+		bool hasProcessProbe,
+		int? pid,
+		long? startTimeUtcTicks,
+		SafeProcessHandle? processHandle,
+		string? adapterKey,
+		long confirmedTimestamp,
+		Func<bool?>? probeAlive)
+	{
+		state = initialState;
+		ExitTask = exitTask;
+		this.hasExitTask = hasExitTask;
+		this.hasProcessProbe = hasProcessProbe;
+		Pid = pid;
+		StartTimeUtcTicks = startTimeUtcTicks;
+		this.processHandle = processHandle;
+		AdapterKey = adapterKey;
+		this.confirmedTimestamp = confirmedTimestamp;
+		ProbeAlive = probeAlive ?? DefaultProbeAlive;
+	}
+
+	internal static EngineExitHandle Confirmed(string? adapterKey = null, long? confirmedTicks = null) =>
+		new(EngineExitState.Confirmed, Task.CompletedTask, hasExitTask: true, hasProcessProbe: false,
+			null, null, null, adapterKey, confirmedTicks ?? Stopwatch.GetTimestamp(), static () => false);
+
+	internal static EngineExitHandle Pending(
+		Task exitTask,
+		int? pid,
+		long? startTimeUtcTicks,
+		SafeProcessHandle? processHandle,
+		string? adapterKey,
+		Func<bool?>? probeAlive = null) =>
+		new(EngineExitState.Pending, exitTask, hasExitTask: true,
+			hasProcessProbe: probeAlive != null || pid.HasValue || processHandle != null,
+			pid, startTimeUtcTicks, processHandle, adapterKey, 0, probeAlive);
+
+	internal static EngineExitHandle FromExternalProcess(
+		int pid,
+		long startTimeUtcTicks,
+		Func<bool?>? probeAlive = null)
+	{
+		var handle = new EngineExitHandle(
+			EngineExitState.Pending,
+			new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task,
+			hasExitTask: false,
+			hasProcessProbe: true,
+			pid,
+			startTimeUtcTicks,
+			null,
+			null,
+			0,
+			probeAlive);
+		bool? alive = handle.ProbeAlive();
+		if (alive == false)
+		{
+			handle.MarkConfirmed();
+			return handle;
+		}
+		handle.state = alive == true ? EngineExitState.Pending : EngineExitState.Unknown;
+		return handle;
+	}
+
+	private void MarkConfirmed()
+	{
+		SafeProcessHandle? toDispose;
+		lock (sync)
+		{
+			state = EngineExitState.Confirmed;
+			if (confirmedTimestamp == 0) confirmedTimestamp = Stopwatch.GetTimestamp();
+			toDispose = processHandle;
+			processHandle = null;
+		}
+		toDispose?.Dispose();
+	}
+
+	private void SetState(EngineExitState next)
+	{
+		lock (sync)
+		{
+			if (state != EngineExitState.Confirmed) state = next;
+		}
+	}
+
+	private bool? DefaultProbeAlive()
+	{
+		SafeProcessHandle? handle;
+		lock (sync) handle = processHandle;
+		if (handle is { IsInvalid: false, IsClosed: false })
+		{
+			try
+			{
+				uint wait = WaitForSingleObject(handle, 0);
+				if (wait == 0) return false; // WAIT_OBJECT_0: signaled (exited)
+				if (wait == 258) return true; // WAIT_TIMEOUT: still alive
+				return null;
+			}
+			catch (ObjectDisposedException) { }
+		}
+
+		if (Pid is not int pid || StartTimeUtcTicks is not long expectedStart)
+			return null;
+
+		try
+		{
+			using var proc = Process.GetProcessById(pid);
+			if (proc.HasExited) return false;
+			long actualStart = proc.StartTime.ToUniversalTime().Ticks;
+			// PID reused by a different process -> original engine has exited.
+			if (Math.Abs(actualStart - expectedStart) > TimeSpan.FromSeconds(2).Ticks)
+				return false;
+			return true;
+		}
+		catch (ArgumentException)
+		{
+			// Process no longer exists.
+			return false;
+		}
+		catch (InvalidOperationException)
+		{
+			return false;
+		}
+		catch (System.ComponentModel.Win32Exception)
+		{
+			// Access denied or protected process: cannot prove exit.
+			return null;
+		}
+	}
+
+	internal EngineExitState VerifyStatus()
+	{
+		if (State == EngineExitState.Confirmed) return EngineExitState.Confirmed;
+		if (hasExitTask && ExitTask.IsCompletedSuccessfully)
+		{
+			if (!hasProcessProbe || ProbeAlive() == false)
+			{
+				MarkConfirmed();
+				return EngineExitState.Confirmed;
+			}
+			SetState(EngineExitState.Unknown);
+			return EngineExitState.Unknown;
+		}
+		if (hasExitTask && (ExitTask.IsFaulted || ExitTask.IsCanceled))
+		{
+			if (ProbeAlive() == false)
+			{
+				MarkConfirmed();
+				return EngineExitState.Confirmed;
+			}
+			SetState(EngineExitState.Unknown);
+			return EngineExitState.Unknown;
+		}
+		bool? alive = ProbeAlive();
+		if (alive == false)
+		{
+			MarkConfirmed();
+			return EngineExitState.Confirmed;
+		}
+		if (alive == null)
+		{
+			SetState(EngineExitState.Unknown);
+			return EngineExitState.Unknown;
+		}
+		if (State == EngineExitState.Unknown)
+			SetState(EngineExitState.Pending);
+		return State;
+	}
+
+	internal async Task<EngineExitState> WaitAsync(TimeSpan timeout, CancellationToken token)
+	{
+		if (State == EngineExitState.Confirmed) return EngineExitState.Confirmed;
+
+		// Re-probe first in case an external/previously timed-out process has since exited.
+		var check = VerifyStatus();
+		if (check == EngineExitState.Confirmed) return EngineExitState.Confirmed;
+
+		if (hasExitTask && !ExitTask.IsCompleted)
+		{
+			try
+			{
+				await ExitTask.WaitAsync(timeout, token).ConfigureAwait(false);
+				return VerifyStatus();
+			}
+			catch (TimeoutException)
+			{
+				bool? alive = ProbeAlive();
+				if (alive == false)
+				{
+					MarkConfirmed();
+					return EngineExitState.Confirmed;
+				}
+				SetState(alive == null ? EngineExitState.Unknown : EngineExitState.TimedOut);
+				return State;
+			}
+			catch (OperationCanceledException) when (token.IsCancellationRequested)
+			{
+				throw;
+			}
+			catch (Exception)
+			{
+				// Never treat a faulted/canceled wait task as Confirmed unless the process itself is confirmed dead.
+				return VerifyStatus();
+			}
+		}
+
+		// External PID-only handle: never treat null (unknown liveness) as exited.
+		if (!hasExitTask)
+		{
+			bool? alive = ProbeAlive();
+			if (alive == false)
+			{
+				MarkConfirmed();
+				return EngineExitState.Confirmed;
+			}
+			if (alive == null)
+			{
+				SetState(EngineExitState.Unknown);
+				return EngineExitState.Unknown;
+			}
+			var sw = Stopwatch.StartNew();
+			while (sw.Elapsed < timeout)
+			{
+				token.ThrowIfCancellationRequested();
+				alive = ProbeAlive();
+				if (alive == false)
+				{
+					MarkConfirmed();
+					return EngineExitState.Confirmed;
+				}
+				if (alive == null)
+				{
+					SetState(EngineExitState.Unknown);
+					return EngineExitState.Unknown;
+				}
+				await Task.Delay(100, token).ConfigureAwait(false);
+			}
+			alive = ProbeAlive();
+			if (alive == false)
+			{
+				MarkConfirmed();
+				return EngineExitState.Confirmed;
+			}
+			SetState(alive == null ? EngineExitState.Unknown : EngineExitState.TimedOut);
+			return State;
+		}
+
+		return VerifyStatus();
+	}
+
+	[DllImport("kernel32.dll", SetLastError = true)]
+	private static extern uint WaitForSingleObject(SafeProcessHandle handle, uint milliseconds);
+}
+
+// All local providers belonging to a controller share this gate, including
+// replacements which can receive a request before their warmup has finished.
+internal sealed class EngineSlot
+{
+	private readonly SemaphoreSlim gate = new(1, 1);
+	private readonly object sync = new();
+	private EngineExitHandle? pendingExit;
+	private string? lastAdapterKey;
+	private long lastExitConfirmedTicks;
+
+	internal async Task EnterAsync(CancellationToken token)
+	{
+		await gate.WaitAsync(token).ConfigureAwait(false);
+		try { await WaitForExitAsync(token).ConfigureAwait(false); }
+		catch { gate.Release(); throw; }
+	}
+
+	internal void Track(Task exit)
+	{
+		if (exit.IsCompletedSuccessfully)
+		{
+			Track(EngineExitHandle.Confirmed());
+			return;
+		}
+		Track(EngineExitHandle.Pending(exit, null, null, null, null));
+	}
+
+	internal void Track(EngineExitHandle handle)
+	{
+		lock (sync)
+		{
+			if (handle.State == EngineExitState.Confirmed)
+			{
+				// Never overwrite an unconfirmed old exit with a newer Confirmed handle.
+				if (pendingExit is null || pendingExit.VerifyStatus() == EngineExitState.Confirmed)
+				{
+					pendingExit = null;
+					if (handle.AdapterKey != null) lastAdapterKey = handle.AdapterKey;
+					lastExitConfirmedTicks = handle.ConfirmedTimestamp != 0 ? handle.ConfirmedTimestamp : Stopwatch.GetTimestamp();
+				}
+				return;
+			}
+			pendingExit = handle;
+		}
+	}
+
+	internal void SeedExternalPending(int pid, long startTimeUtcTicks)
+	{
+		var handle = EngineExitHandle.FromExternalProcess(pid, startTimeUtcTicks);
+		if (handle.State != EngineExitState.Confirmed)
+			Track(handle);
+	}
+
+	internal (int? Pid, long? StartTimeUtcTicks, EngineExitState State) CurrentPendingProcess()
+	{
+		lock (sync)
+		{
+			if (pendingExit is null) return (null, null, EngineExitState.Confirmed);
+			var state = pendingExit.VerifyStatus();
+			if (state == EngineExitState.Confirmed)
+			{
+				if (pendingExit.AdapterKey != null) lastAdapterKey = pendingExit.AdapterKey;
+				lastExitConfirmedTicks = pendingExit.ConfirmedTimestamp != 0 ? pendingExit.ConfirmedTimestamp : Stopwatch.GetTimestamp();
+				pendingExit = null;
+				return (null, null, EngineExitState.Confirmed);
+			}
+			return (pendingExit.Pid, pendingExit.StartTimeUtcTicks, state);
+		}
+	}
+
+	internal (string? AdapterKey, long ConfirmedTicks) LastConfirmedExit()
+	{
+		lock (sync) return (lastAdapterKey, lastExitConfirmedTicks);
+	}
+
+	internal async Task WaitForExitAsync(CancellationToken token) =>
+		await WaitForExitAsync(TimeSpan.FromSeconds(10), token).ConfigureAwait(false);
+
+	internal async Task WaitForExitAsync(TimeSpan timeout, CancellationToken token)
+	{
+		EngineExitHandle? handle;
+		lock (sync) handle = pendingExit;
+		if (handle is null) return;
+
+		var state = await handle.WaitAsync(timeout, token).ConfigureAwait(false);
+		if (state == EngineExitState.Confirmed)
+		{
+			lock (sync)
+			{
+				if (ReferenceEquals(pendingExit, handle))
+				{
+					if (handle.AdapterKey != null) lastAdapterKey = handle.AdapterKey;
+					lastExitConfirmedTicks = handle.ConfirmedTimestamp != 0 ? handle.ConfirmedTimestamp : Stopwatch.GetTimestamp();
+					pendingExit = null;
+				}
+			}
+			return;
+		}
+
+		AppLog.Event("engine_exit_unconfirmed", new { state, pid = handle.Pid });
+		throw new EngineBusyException(state, state == EngineExitState.TimedOut
+			? "上一个推理引擎尚未完全退出，已阻止重叠启动。请稍后重试或重启程序。"
+			: "无法确认上一个推理引擎是否已退出，已阻止重叠启动。请稍后重试或重启程序。");
+	}
+
+	internal void Release() => gate.Release();
 }
 
 // One process, one token, one HTTP client. The caller only publishes this
@@ -21,10 +412,20 @@ internal sealed class EngineSession(PlanCandidate candidate, bool mounted) : IDi
 	private readonly Process server = new();
 	private nint serverJob;
 	private bool started;
+	private int disposed;
 	private int fault;
 	private int offloaded = -1;
+	private int totalLayers = -1;
+	private int loadPhase;
+	private long peakWorkingSetMib;
+	private long ioReadMib;
+	private int? processId;
+	private long? processStartTicks;
+	private SafeProcessHandle? exitProbeHandle;
 	private volatile bool ready;
 	internal int? OffloadedLayers => Volatile.Read(ref offloaded) is >= 0 and int n ? n : null;
+	internal int? TotalLayers => Volatile.Read(ref totalLayers) is > 0 and int n ? n : null;
+	internal EngineLoadPhase LastPhase => (EngineLoadPhase)Volatile.Read(ref loadPhase);
 	private readonly CancellationTokenSource exit = new();
 	internal CancellationToken ExitToken => exit.Token;
 
@@ -55,7 +456,13 @@ internal sealed class EngineSession(PlanCandidate candidate, bool mounted) : IDi
 	}
 	internal PlanCandidate Candidate => candidate;
 	internal required string LoadId { get; init; }
+	internal int Attempt { get; init; } = 1;
+	internal string StopReason { get; set; } = "dispose";
+	internal int? ProcessId => processId;
+	internal long? ProcessStartTicks => processStartTicks;
 	internal bool Mounted => mounted;
+	internal EngineExitHandle ExitHandle { get; private set; } = EngineExitHandle.Confirmed();
+	internal Task ExitCompletion => ExitHandle.ExitTask;
 	internal bool Exited => server.HasExited;
 	internal EngineFault Fault => (EngineFault)Volatile.Read(ref fault);
 	internal Uri Address { get; private set; } = null!;
@@ -64,7 +471,7 @@ internal sealed class EngineSession(PlanCandidate candidate, bool mounted) : IDi
 		UseProxy = false, AllowAutoRedirect = false
 	}) { Timeout = Timeout.InfiniteTimeSpan };
 
-	internal async Task StartAsync(string engine, string modelPath, string alias, string projector, CancellationToken token)
+	internal async Task StartAsync(string engine, string modelPath, string alias, string projector, CancellationToken token, Action<int?, long?>? onSpawned = null)
 	{
 		var plan = candidate.Plan;
 		int port;
@@ -100,7 +507,17 @@ internal sealed class EngineSession(PlanCandidate candidate, bool mounted) : IDi
 		server.Exited += OnExit;
 		started = server.Start();
 		if (!started) throw new InvalidOperationException("无法启动本地模型进程。");
+		try
+		{
+			processId = server.Id;
+			processStartTicks = server.StartTime.ToUniversalTime().Ticks;
+			exitProbeHandle = OpenProcess(ProcessSynchronize | ProcessQueryLimitedInfo, false, server.Id);
+			if (exitProbeHandle.IsInvalid) { exitProbeHandle.Dispose(); exitProbeHandle = null; }
+		}
+		catch (Exception) { }
 		AttachKillOnCloseJob(server);
+		onSpawned?.Invoke(processId, processStartTicks);
+		AppLog.DurableEvent("engine_spawned", new { load = LoadId, attempt = Attempt, mounted, hasJob = serverJob != 0, uptimeMs = Environment.TickCount64 });
 		server.BeginErrorReadLine();
 		server.BeginOutputReadLine();
 		long lastBusy = Stopwatch.GetTimestamp();
@@ -122,13 +539,14 @@ internal sealed class EngineSession(PlanCandidate candidate, bool mounted) : IDi
 					long read = GetProcessIoCounters(server.Handle, out var io) ? (long)io.ReadTransferCount : 0;
 					var cpu = server.TotalProcessorTime;
 					long resident = server.WorkingSet64;
+					UpdateProcessMetrics(resident, read);
 					if (read - lastRead > 262144 || Math.Abs(resident - lastResident) > 1048576 ||
 						cpu - lastCpu > TimeSpan.FromMilliseconds(250)) lastBusy = lastCheck;
 					(lastRead, lastResident, lastCpu) = (read, resident, cpu);
 					if (Stopwatch.GetElapsedTime(lastBusy).TotalSeconds >= 60)
 						throw new EngineStartException(EngineFault.Timeout, "模型加载长时间没有进展。");
 				}
-				catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+				catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException) { }
 			}
 			try
 			{
@@ -138,6 +556,8 @@ internal sealed class EngineSession(PlanCandidate candidate, bool mounted) : IDi
 				if (response.IsSuccessStatusCode && !server.HasExited)
 				{
 					ready = true;
+					AdvancePhase(EngineLoadPhase.Listening);
+					_ = ReadProcessMetrics();
 					Volatile.Write(ref fault, 0);
 					return;
 				}
@@ -155,7 +575,7 @@ internal sealed class EngineSession(PlanCandidate candidate, bool mounted) : IDi
 		try { exit.Cancel(); } catch (ObjectDisposedException) { }
 	}
 
-	internal static int? ReadOffloadCount(string line)
+	internal static (int Offloaded, int Total)? ReadOffloadInfo(string line)
 	{
 		// Only a complete loader report is comparable. Ignore estimates and fit targets.
 		int start = line.IndexOf("offloaded ", StringComparison.Ordinal);
@@ -164,13 +584,105 @@ internal sealed class EngineSession(PlanCandidate candidate, bool mounted) : IDi
 		int slash = value.IndexOf('/');
 		int end = value.IndexOf(" layers to GPU".AsSpan());
 		return slash > 0 && end > slash && int.TryParse(value[..slash], out int count) &&
-			int.TryParse(value[(slash + 1)..end], out int total) && total > 0 && count >= 0 && count <= total ? count : null;
+			int.TryParse(value[(slash + 1)..end], out int total) && total > 0 && count >= 0 && count <= total
+			? (count, total) : null;
+	}
+
+	internal static int? ReadOffloadCount(string line) => ReadOffloadInfo(line)?.Offloaded;
+
+	// Whitelist milestone detection only; never log raw stderr lines.
+	internal static EngineLoadPhase? ReadLoadPhase(string line)
+	{
+		if (line.Contains("server is listening", StringComparison.OrdinalIgnoreCase) ||
+			line.Contains("starting the main loop", StringComparison.OrdinalIgnoreCase))
+			return EngineLoadPhase.Listening;
+		if (line.Contains("kv_cache", StringComparison.OrdinalIgnoreCase) ||
+			line.Contains("llama_kv", StringComparison.OrdinalIgnoreCase) ||
+			line.Contains("slot ", StringComparison.OrdinalIgnoreCase))
+			return EngineLoadPhase.AllocatingKv;
+		if (line.Contains("mtmd", StringComparison.OrdinalIgnoreCase) ||
+			line.Contains("clip_model_load", StringComparison.OrdinalIgnoreCase) ||
+			line.Contains("mmproj", StringComparison.OrdinalIgnoreCase))
+			return EngineLoadPhase.LoadingProjector;
+		if (line.Contains("offloaded ", StringComparison.Ordinal))
+			return EngineLoadPhase.OffloadingLayers;
+		if (line.Contains("llama_model_load", StringComparison.OrdinalIgnoreCase) ||
+			line.Contains("load_tensors", StringComparison.OrdinalIgnoreCase))
+			return EngineLoadPhase.LoadingModel;
+		if (line.Contains("ggml_vulkan", StringComparison.OrdinalIgnoreCase) ||
+			line.Contains("vulkan", StringComparison.OrdinalIgnoreCase))
+			return EngineLoadPhase.VulkanInit;
+		return null;
+	}
+
+	private void AdvancePhase(EngineLoadPhase phase)
+	{
+		int next = (int)phase;
+		while (true)
+		{
+			int current = Volatile.Read(ref loadPhase);
+			if (next <= current) return;
+			if (Interlocked.CompareExchange(ref loadPhase, next, current) == current) return;
+		}
+	}
+
+	private void UpdateProcessMetrics(long workingSetBytes, long readBytes)
+	{
+		long wsMib = workingSetBytes / (1024L * 1024L);
+		while (true)
+		{
+			long peak = Volatile.Read(ref peakWorkingSetMib);
+			if (wsMib <= peak) break;
+			if (Interlocked.CompareExchange(ref peakWorkingSetMib, wsMib, peak) == peak) break;
+		}
+		long rMib = readBytes / (1024L * 1024L);
+		while (true)
+		{
+			long prev = Volatile.Read(ref ioReadMib);
+			if (rMib <= prev) break;
+			if (Interlocked.CompareExchange(ref ioReadMib, rMib, prev) == prev) break;
+		}
+	}
+
+	internal (long? WorkingSetMib, long? PeakWorkingSetMib, long? IoReadMib) ReadProcessMetrics()
+	{
+		long? wsMib = null;
+		if (started && Volatile.Read(ref disposed) == 0)
+		{
+			try
+			{
+				if (!server.HasExited)
+				{
+					server.Refresh();
+					long ws = server.WorkingSet64;
+					long read = GetProcessIoCounters(server.Handle, out var io) ? (long)io.ReadTransferCount : 0;
+					UpdateProcessMetrics(ws, read);
+					wsMib = ws / (1024L * 1024L);
+				}
+			}
+			catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException) { }
+		}
+		long peak = Volatile.Read(ref peakWorkingSetMib);
+		long ioRead = Volatile.Read(ref ioReadMib);
+		return (wsMib, peak > 0 ? peak : null, ioRead > 0 ? ioRead : null);
 	}
 
 	private void Inspect(object sender, DataReceivedEventArgs line)
 	{
 		if (string.IsNullOrEmpty(line.Data)) return;
-		if (!ready && ReadOffloadCount(line.Data) is int layers) Volatile.Write(ref offloaded, layers);
+		if (!ready)
+		{
+			if (ReadOffloadInfo(line.Data) is { } info)
+			{
+				Volatile.Write(ref offloaded, info.Offloaded);
+				Volatile.Write(ref totalLayers, info.Total);
+				AdvancePhase(EngineLoadPhase.OffloadingLayers);
+			}
+			else if (ReadLoadPhase(line.Data) is { } phase)
+			{
+				AdvancePhase(phase);
+			}
+		}
 		// Keep only classified faults. Engine diagnostics may contain user input.
 		var reason = InferencePlanner.Classify(line.Data);
 		if (reason != EngineFault.Unknown) Interlocked.CompareExchange(ref fault, (int)reason, 0);
@@ -180,18 +692,105 @@ internal sealed class EngineSession(PlanCandidate candidate, bool mounted) : IDi
 
 	public void Dispose()
 	{
+		if (started) _ = ReadProcessMetrics();
+		if (Interlocked.Exchange(ref disposed, 1) != 0) return;
+		long begin = Stopwatch.GetTimestamp();
 		Client.Dispose();
-		if (serverJob != 0) { CloseHandle(serverJob); serverJob = 0; }
+		bool confirmed = !started;
+		int? exitCode = null;
+		string? adapterKey = candidate.Gpu?.PhysicalKey;
 		try
 		{
-			if (started && !server.HasExited)
+			if (started)
 			{
-				server.Kill();
-				server.WaitForExit(3000);
+				bool killFailed = false;
+				try
+				{
+					if (!server.HasExited) server.Kill(entireProcessTree: true);
+				}
+				catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+				{
+					killFailed = true;
+					AppLog.Failure("engine_stop_failed", ex);
+				}
+
+				try
+				{
+					confirmed = server.WaitForExit(3000) && server.HasExited;
+				}
+				catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+				{
+					AppLog.Failure("engine_wait_failed", ex);
+				}
+
+				// Close the KillOnClose job handle after Kill/WaitForExit so the kernel
+				// does not race with Kill() and trigger spurious Access Denied errors.
+				if (serverJob != 0)
+				{
+					CloseHandle(serverJob);
+					serverJob = 0;
+				}
+
+				if (!confirmed && killFailed)
+				{
+					try { confirmed = server.WaitForExit(500) && server.HasExited; }
+					catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+				}
+
+				if (confirmed)
+				{
+					try { exitCode = server.ExitCode; }
+					catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+				}
+			}
+			else if (serverJob != 0)
+			{
+				CloseHandle(serverJob);
+				serverJob = 0;
 			}
 		}
-		catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
-		finally { server.Exited -= OnExit; server.Dispose(); exit.Dispose(); }
+		finally
+		{
+			server.Exited -= OnExit;
+			try { exit.Cancel(); } catch (ObjectDisposedException) { }
+			if (confirmed)
+			{
+				exitProbeHandle?.Dispose();
+				exitProbeHandle = null;
+				server.Dispose();
+				ExitHandle = EngineExitHandle.Confirmed(adapterKey, Stopwatch.GetTimestamp());
+			}
+			else
+			{
+				var waitTask = FinishExitAsync(begin);
+				// Observe exceptions to prevent UnobservedTaskException while EngineExitHandle
+				// still keeps the task faulted so EngineSlot verifies process liveness.
+				_ = waitTask.ContinueWith(static t => { _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
+				ExitHandle = EngineExitHandle.Pending(waitTask, processId, processStartTicks, exitProbeHandle, adapterKey);
+				exitProbeHandle = null;
+			}
+			var metrics = ReadProcessMetrics();
+			AppLog.DurableEvent("engine_stopped", new { load = LoadId, attempt = Attempt, reason = StopReason, confirmed, started, ready, exitCode,
+				lastPhase = LastPhase, offloadedLayers = OffloadedLayers, totalLayers = TotalLayers,
+				peakWorkingSetMib = metrics.PeakWorkingSetMib, ioReadMib = metrics.IoReadMib,
+				elapsedMs = Stopwatch.GetElapsedTime(begin).TotalMilliseconds, uptimeMs = Environment.TickCount64 });
+		}
+	}
+
+	private async Task FinishExitAsync(long stopBegin)
+	{
+		try
+		{
+			await server.WaitForExitAsync().ConfigureAwait(false);
+			AppLog.Event("engine_exit_confirmed", new { load = LoadId, attempt = Attempt,
+				elapsedMs = Stopwatch.GetElapsedTime(stopBegin).TotalMilliseconds, uptimeMs = Environment.TickCount64 });
+		}
+		catch (Exception ex)
+		{
+			AppLog.Failure("engine_exit_wait_failed", ex);
+			throw;
+		}
+		finally { server.Dispose(); }
 	}
 
 	private void AttachKillOnCloseJob(Process process)
@@ -221,6 +820,8 @@ internal sealed class EngineSession(PlanCandidate candidate, bool mounted) : IDi
 
 	private const int JobObjectExtendedLimitInfoClass = 9;
 	private const uint JobObjectLimitKillOnJobClose = 0x00002000;
+	private const uint ProcessSynchronize = 0x00100000;
+	private const uint ProcessQueryLimitedInfo = 0x00001000;
 
 	[StructLayout(LayoutKind.Sequential)]
 	private struct JobObjectBasicLimitInformation
@@ -261,6 +862,9 @@ internal sealed class EngineSession(PlanCandidate candidate, bool mounted) : IDi
 	[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
 	private static extern nint CreateJobObjectW(nint jobAttributes, string? name);
 
+	[DllImport("kernel32.dll", SetLastError = true)]
+	private static extern SafeProcessHandle OpenProcess(uint desiredAccess, bool inheritHandle, int processId);
+
 	[DllImport("kernel32.dll")]
 	private static extern bool GetProcessIoCounters(nint process, out IoCounters counters);
 
@@ -272,5 +876,4 @@ internal sealed class EngineSession(PlanCandidate candidate, bool mounted) : IDi
 
 	[DllImport("kernel32.dll", SetLastError = true)]
 	private static extern bool CloseHandle(nint handle);
-
 }
