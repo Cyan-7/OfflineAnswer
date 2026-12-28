@@ -358,6 +358,19 @@ internal sealed class LocalModel(string root, AppSettings settings, LibraryIndex
 			bool image = !question.Image.IsEmpty;
 			await emit(new(Stage: image && session?.Mounted != true ? "加载视觉模块" : "准备中")).ConfigureAwait(false);
 			Preference.LastWasImage = image;
+			long retrievalStart = watch.ElapsedMilliseconds;
+			if (!image && retrievalEnabled && Library.TeacherAnswer(question.Text) is { } teacher)
+			{
+				token.ThrowIfCancellationRequested();
+				stats.RetrievalMs = watch.ElapsedMilliseconds - retrievalStart;
+				stats.ReferenceChars = stats.AnswerChars = teacher.Answer.Length;
+				stage = "teacher_answer";
+				await emit(new(Delta: teacher.Answer, ReferenceSource: teacher.Source)).ConfigureAwait(false);
+				firstTextMs = watch.ElapsedMilliseconds;
+				outcome = "ok";
+				endReason = GenerationEndReason.Completed;
+				return;
+			}
 			var need = image ? VisionRequirement.RequireVision : VisionRequirement.TextOnly;
 			var previous = session;
 			var engine = await EnsureReadyAsync(need, token).ConfigureAwait(false);

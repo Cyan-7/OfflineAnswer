@@ -6,7 +6,7 @@ namespace OfflineAnswer;
 // A question is an atomic unit. Never recover its answer from an overlapping text chunk.
 internal static class LibraryQuestions
 {
-    internal sealed record Question(string Stem, string[] Options, string? Answer)
+    internal sealed record Question(string Stem, string[] Options, string? Answer, bool TeacherAnswer = false)
     {
         internal string[] Contents { get; } = Options.Select(Canonical).Order(StringComparer.Ordinal).ToArray();
     }
@@ -20,7 +20,7 @@ internal static class LibraryQuestions
     private static readonly Regex Slot = new(
         @"[（(]\s*(?<key>[A-H](?:[\s,，、]*[A-H]){0,7})?\s*[）)]|_{2,}", RegexOptions.Compiled);
     private static readonly Regex AnswerLine = new(
-        @"^(?:>\s*)?(?:\*\*)?(?:参考答案|正确答案|答案|答)(?:\*\*)?\s*[:：]\s*(?:\*\*)?\s*(.*)$", RegexOptions.Compiled);
+        @"^(?:>\s*)?(?:\*\*)?(?:(?<teacher>教师答案)|参考答案|正确答案|答案|答)(?:\*\*)?\s*[:：]\s*(?:\*\*)?\s*(?<value>.*)$", RegexOptions.Compiled);
     private static readonly Regex ChoiceKey = new(@"^[（(]?([A-H](?:[\s,，、]*[A-H]){0,7})[）)]?[。.]?$", RegexOptions.Compiled);
     private static readonly Regex Explanation = new(@"^(?:>\s*)?(?:\*\*)?(?:解析|解答|详解)(?:\*\*)?\s*[:：]", RegexOptions.Compiled);
     private static readonly Regex MultiSpace = new(@"\s+", RegexOptions.Compiled);
@@ -93,6 +93,7 @@ internal static class LibraryQuestions
         var options = new List<string>();
         string? key = bankKey;
         string? written = null;
+        bool teacherAnswer = false;
         bool explanation = false;
         for (int i = 0; i < lines.Length; i++)
         {
@@ -107,9 +108,11 @@ internal static class LibraryQuestions
             if (answer.Success)
             {
                 if (!document) return null;
-                string content = answer.Groups[1].Value.Trim();
+                string content = answer.Groups["value"].Value.Trim();
                 if (options.Count == 0)
                 {
+                    // Only a self-contained, explicitly marked line opts into verbatim delivery.
+                    teacherAnswer = answer.Groups["teacher"].Success && i == lines.Length - 1;
                     written = (content + "\n" + string.Join('\n', lines.Skip(i + 1))).Trim();
                     if (written.Length == 0 || LooksLikeQuiz(written) || ChoiceKey.IsMatch(written) ||
                         Regex.IsMatch(written, @"^(?:选|选择|应选)?[A-H]{1,8}(?:[。．、.，,\s]|$)")) return null;
@@ -139,7 +142,7 @@ internal static class LibraryQuestions
         {
             if ((document && written == null) || LooksLikeQuiz(raw)) return null;
             string name = Canonical(raw);
-            return name.Length < (document ? 8 : 1) ? null : new(name, [], written);
+            return name.Length < (document ? 8 : 1) ? null : new(name, [], written, teacherAnswer);
         }
         if (options.Count < 2 || options.Any(string.IsNullOrWhiteSpace)) return null;
         string[] contents = options.Select(Canonical).ToArray();

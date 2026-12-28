@@ -2,6 +2,48 @@ using System.Text;
 
 namespace OfflineAnswer;
 
+// Per local attempt. Compare fingerprints of overlapping character windows,
+// independent of SSE boundaries. Never retain or log the reasoning text.
+internal sealed class ReasoningLoopDetector
+{
+	private const int MaxPeriod = 384;
+	private const int Minimum = 256;
+	private readonly ulong[] recent = new ulong[MaxPeriod * 4];
+	private ulong fingerprint;
+	private int count;
+	private bool space;
+
+	internal bool Append(string delta)
+	{
+		foreach (char ch in delta)
+		{
+			bool whitespace = char.IsWhiteSpace(ch);
+			if (whitespace && space) continue;
+			space = whitespace;
+			// Each character falls out after 16 shifts. Preserve digits and signs
+			// so a calculation making progress does not look like a loop.
+			fingerprint = (fingerprint << 4) ^ (whitespace ? ' ' : ch);
+			recent[count++ % recent.Length] = fingerprint;
+			if (count >= Minimum + 16 && count % 16 == 0 && RepeatedTail()) return true;
+		}
+		return false;
+	}
+
+	private bool RepeatedTail()
+	{
+		int last = count - 1;
+		int available = Math.Min(count - 16, recent.Length);
+		for (int period = 1; period <= available / 4; period++)
+		{
+			int comparisons = Math.Max(Minimum, 4 * period) - period;
+			int i = 0;
+			while (i < comparisons && recent[(last - i) % recent.Length] == recent[(last - i - period) % recent.Length]) i++;
+			if (i == comparisons) return true;
+		}
+		return false;
+	}
+}
+
 internal enum GenerationEndReason
 {
 	Completed, OutputLimit, ContextLimit, LengthLimitUnknown, Repetition, Stalled,

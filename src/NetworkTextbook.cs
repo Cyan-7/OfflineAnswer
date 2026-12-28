@@ -59,6 +59,7 @@ internal sealed partial class NetworkTextbook
 				}
 			}
 		}
+		var givens = Assignments(question);
 		List<Entry> list = new List<Entry>(limit);
 		foreach (KeyValuePair<int, double> item2 in from pair in dictionary
 			where pair.Value >= 8.0
@@ -66,6 +67,15 @@ internal sealed partial class NetworkTextbook
 			select pair)
 		{
 			Entry entry = entries[item2.Key];
+			if (MissingOperand().IsMatch(entry.Text)) continue;
+			// A worked example may include intermediate values. Reject it only
+			// when it substitutes another value for a given of the same variable.
+			if (givens.Count != 0)
+			{
+				var example = Assignments(entry.Text);
+				if (givens.Any(g => example.Contains(g.Key) &&
+					g.Except(example[g.Key]).Any() && example[g.Key].Except(g).Any())) continue;
+			}
 			if (!list.Any((Entry existing) => existing.Page == entry.Page))
 			{
 				list.Add(entry);
@@ -77,6 +87,17 @@ internal sealed partial class NetworkTextbook
 		}
 		return list.ToArray();
 	}
+
+	// Text extraction sometimes loses an entire side of a comparison. Reject
+	// before page deduplication so a complete passage on the same page can win.
+	[GeneratedRegex(@"[<>=≤≥≠]\s*(?:时[，,。]|[，,。；;]|$)", RegexOptions.CultureInvariant)]
+	private static partial Regex MissingOperand();
+
+	[GeneratedRegex(@"(?<![A-Za-z0-9_])([A-Za-z][A-Za-z0-9_]*)\s*[=＝]\s*([+-]?[0-9]+(?:\.[0-9]+)?)(?![0-9.])")]
+	private static partial Regex Assignment();
+
+	private static ILookup<string, string> Assignments(string text) =>
+		Assignment().Matches(text).ToLookup(m => m.Groups[1].Value, m => m.Groups[2].Value, StringComparer.OrdinalIgnoreCase);
 
 	internal static IEnumerable<string> Terms(string text)
 	{

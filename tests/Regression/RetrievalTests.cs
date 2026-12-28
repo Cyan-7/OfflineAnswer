@@ -50,6 +50,8 @@ internal static class RetrievalTests
 
     internal static async Task Run()
     {
+        await CheckTeacherAnswers();
+        CheckTextbook();
         const string doc = """
             ### 1. 在下列物理文件中，（B）最不适合对文件进行随机访问。
             - A. 顺序
@@ -147,6 +149,57 @@ internal static class RetrievalTests
             !pages[1].Contains("two", StringComparison.OrdinalIgnoreCase))
             throw new Exception("PDF OCR page order: " + string.Join(" | ", pages));
         Console.WriteLine("Strict question retrieval and PDF OCR passed.");
+    }
+
+    private static async Task CheckTeacherAnswers()
+    {
+        const string stem = "TCP 慢启动，初始门限为 16 MSS。当 cwnd=24 MSS 时发生超时。\n新的门限是多少？经过4个RTT后窗口是多少？";
+        const string answer = "门限为 12 MSS，按每轮翻倍得到 16 MSS。";
+        using var f = new Fixture("### 9. " + stem + "\n教师答案：" + answer);
+        await f.Refresh();
+        string selected = "3. " + stem.Replace("16 MSS", "16\nMSS");
+        if (await f.Model.AnswerAsync(selected, default) != answer ||
+            f.Model.Library.TeacherAnswer(selected)?.Source != "test.md" ||
+            await f.Image(selected) != "参考要点：" + answer)
+            throw new Exception("Explicit teacher key was rewritten or image verification was bypassed");
+        foreach (string changed in new[] { stem.Replace("24", "20"), stem.Replace("4个", "5个"),
+            stem.Replace("=", "<"), stem.Split('\n')[0], stem + "\n请另写证明。", stem + "\n" + stem })
+            if (f.Model.Library.TeacherAnswer(changed) != null)
+                throw new Exception("Teacher key applied to changed question");
+        string other = Path.Combine(f.Library, "other.txt");
+        File.WriteAllText(other, stem + "\n答：其他结果。");
+        await f.Refresh();
+        if (f.Model.Library.TeacherAnswer(stem) != null || f.Model.FindReference(stem, 4096).Text != "")
+            throw new Exception("Conflicting keys were not rejected");
+        File.WriteAllText(other, "普通资料应该如何处理？\n答：仅供参考。");
+        await f.Refresh();
+        if (f.Model.Library.TeacherAnswer("普通资料应该如何处理？") != null)
+            throw new Exception("Ordinary reference bypassed generation");
+    }
+
+    private static void CheckTextbook()
+    {
+        var dir = Directory.CreateTempSubdirectory("oa-textbook-");
+        try
+        {
+            var entries = new List<object[]>
+            {
+                new object[] { 10, "示例", "当 cwnd < 时，采用慢开始。", true },
+                new object[] { 10, "示例", "当 cwnd = 24 时发生超时。", false },
+                new object[] { 11, "原理", "超时后重新进入慢开始。", false }
+            };
+            while (entries.Count < 30) entries.Add([entries.Count, "", "", false]);
+            var postings = new Dictionary<string, int[]> { ["cwnd"] = [0, 1, 2], ["超时"] = [0, 1, 2],
+                ["发生"] = [0, 1, 2], ["慢开"] = [0, 1, 2], ["开始"] = [0, 1, 2] };
+            string path = Path.Combine(dir.CreateSubdirectory("knowledge").FullName, "network-textbook.json");
+            File.WriteAllText(path, JsonSerializer.Serialize(new { entries, postings }));
+            var book = new NetworkTextbook(dir.FullName);
+            const string query = "cwnd=24 时发生超时，进入慢开始。";
+            if (!book.Find(query, 1).Single().Text.Contains("24") ||
+                book.Find(query.Replace("24", "20"), 1).Single().Page != 11)
+                throw new Exception("Malformed formula or mismatched worked example selected");
+        }
+        finally { dir.Delete(true); }
     }
 
     private static byte[] Render(string text)

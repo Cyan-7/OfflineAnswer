@@ -8,6 +8,7 @@ internal enum SseFinishStatus
 {
 	Stop,
 	Length,
+	ReasoningLoop,
 	OtherReason,
 	Incomplete
 }
@@ -25,7 +26,8 @@ internal static class SseChatStream
 		Stream stream,
 		Func<AnswerChunk, ValueTask>? emit,
 		CancellationToken token,
-		long requestStart = 0, InferenceMetrics? measurement = null, GenerationMonitor? monitor = null)
+		long requestStart = 0, InferenceMetrics? measurement = null, GenerationMonitor? monitor = null,
+		ReasoningLoopDetector? reasoningLoop = null)
 	{
 		using var reader = new StreamReader(stream);
 		var buffer = new StringBuilder();
@@ -81,6 +83,11 @@ internal static class SseChatStream
 					if (!thinkingNotified && emit != null)
 						await emit(new AnswerChunk(Stage: "思考中")).ConfigureAwait(false);
 					thinkingNotified = true;
+					// A co-delivered answer always wins, even at the loop boundary.
+					if (!metrics.FirstAnswerMs.HasValue && reasoningLoop?.Append(thought) == true &&
+						!(delta.TryGetProperty("content", out var answer) && answer.ValueKind == JsonValueKind.String &&
+							!string.IsNullOrWhiteSpace(answer.GetString())))
+						return new("", SseFinishStatus.ReasoningLoop, null, false, metrics);
 				}
 				if (delta.TryGetProperty("content", out var content)
 					&& content.ValueKind == JsonValueKind.String

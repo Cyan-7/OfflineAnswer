@@ -215,19 +215,32 @@ internal sealed class DocumentLibrary
             avgLen, questions));
     }
 
-    internal (string? Answer, string? Source, bool Conflict) Resolve(LibraryQuestions.Question query)
+    internal (string? Answer, string? Source, bool Conflict, bool TeacherAnswer) Resolve(LibraryQuestions.Question query)
     {
         if (!Volatile.Read(ref snapshot).Questions.TryGetValue(query.Stem, out var matches)) return default;
         string[] options = query.Contents;
         string? answer = null, source = null;
+        bool teacher = false;
         foreach (var (candidate, origin) in matches)
         {
             if (!options.SequenceEqual(candidate.Contents)) continue;
-            if (answer != null && !LibraryQuestions.SameAnswer(answer, candidate.Answer!)) return (null, null, true);
-            answer = candidate.Answer;
-            source ??= origin;
+            if (answer != null && !LibraryQuestions.SameAnswer(answer, candidate.Answer!)) return (null, null, true, false);
+            if (teacher) continue;
+            teacher = candidate.TeacherAnswer && (origin.EndsWith(".md", StringComparison.OrdinalIgnoreCase) ||
+                origin.EndsWith(".txt", StringComparison.OrdinalIgnoreCase));
+            if (answer == null || teacher) (answer, source) = (candidate.Answer, origin);
         }
-        return (answer, source, false);
+        return (answer, source, false, teacher);
+    }
+
+    internal (string Answer, string Source)? TeacherAnswer(string text)
+    {
+        // Never bypass visual verification or option remapping. Only called for selected text.
+        if (Status is not { IndexedFiles: > 0, Indexing: false, FailedFiles: 0 } ||
+            LibraryQuestions.SplitQuery(text) is not [var part] ||
+            LibraryQuestions.Parse(part, document: false) is not { Options.Length: 0 } query) return null;
+        var match = Resolve(query);
+        return match is { TeacherAnswer: true, Answer: { } answer, Source: { } source } ? (answer, source) : null;
     }
 
     internal Passage? Find(string question) => FindTop(question, 1).FirstOrDefault();

@@ -775,6 +775,13 @@ static void RunModelFreeSelfTests()
 		if (!NetworkTextbook.IsNetworkQuestion("TCP 确认号和字节序号有什么关系？")
 			|| !net.Find("TCP 确认号和字节序号有什么关系？", 2).Any(e => e.Page is >= 232 and <= 242))
 			throw new Exception("Network textbook retrieval self-test failed.");
+		foreach (int window in new[] { 20, 24 })
+		{
+			string query = $"TCP 慢启动，初始拥塞窗口 cwnd=1 MSS，慢启动门限 ssthresh=16 MSS。当 cwnd={window} MSS 时发生超时，经过 4 个 RTT 后窗口是多少？";
+			if (net.Find(query, 1).FirstOrDefault() is not { Reviewed: true } note ||
+				!note.Text.Contains("超时前") || !note.Text.Contains("门限") || note.Text.Contains("cwnd < 时"))
+				throw new Exception("TCP calculation did not retrieve a complete rule.");
+		}
 
 		var algo = new AlgorithmKnowledge(runtimeDir);
 		if (algo.Find("志愿者最多一人领一件装备，装备尺寸至少达到门槛，最多满足多少人？").FirstOrDefault()?.Id != "greedy-matching")

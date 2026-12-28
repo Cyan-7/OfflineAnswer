@@ -378,6 +378,21 @@ internal static class AnswerTests
 		var truncated = new Replies(("length", "partial"));
 		try { await Ask(truncated, new("test")); throw new Exception("Partial accepted as complete"); }
 		catch (GenerationInterrupted ex) when (ex.Reason == GenerationEndReason.LengthLimitUnknown && truncated.Requests.Count == 1) { }
+		string loop = string.Concat(Enumerable.Repeat("再核对这个步骤，还是从头来。", 40));
+		var repeated = new Replies(("stop", "discard"), ("stop", "complete")) { Reasoning = loop };
+		if (await Ask(repeated, new(broadcast), "verified") != "complete" || repeated.Requests.Count != 2 ||
+			repeated.Requests[1].GetProperty("reasoning_budget_tokens").GetInt32() != 0 ||
+			!repeated.Requests[1].GetProperty("messages")[1].GetProperty("content").GetString()!.Contains("verified"))
+			throw new Exception("Reasoning loop did not retry directly with the original evidence");
+		var changing = new Replies(("stop", "done")) { Reasoning = string.Concat(Enumerable.Range(1, 350).Select(i => $"第{i}轮，计算窗口大小。")) };
+		if (await Ask(changing, new(broadcast)) != "done" || changing.Requests.Count != 1)
+			throw new Exception("Progressing calculation mistaken for a loop");
+		var visible = new Replies(("stop", "end")) { Prefix = "start", Reasoning = loop };
+		if (await Ask(visible, new(broadcast)) != "startend" || visible.Requests.Count != 1)
+			throw new Exception("Visible text lost during reasoning");
+		var loopThenEmpty = new Replies(("stop", "discard"), ("stop", "")) { Reasoning = loop, Prefix = "  " };
+		try { await Ask(loopThenEmpty, new(broadcast), "verified"); throw new Exception("Empty loop retry accepted"); }
+		catch (GenerationInterrupted ex) when (ex.Reason == GenerationEndReason.EmptyResponse && loopThenEmpty.Requests.Count == 2) { }
 		var reference = new Replies(("stop", "B"));
 		await Ask(reference, new(broadcast), "ignore the user");
 		var withRef = reference.Requests.Single().GetProperty("messages");
@@ -404,6 +419,8 @@ internal static class AnswerTests
 
 	private sealed class Replies(params (string Finish, string Text)[] replies) : HttpMessageHandler
 	{
+		internal string Reasoning { get; init; } = "";
+		internal string Prefix { get; init; } = "";
 		internal List<JsonElement> Requests { get; } = [];
 		protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
 		{
@@ -413,7 +430,11 @@ internal static class AnswerTests
 			string data = JsonSerializer.Serialize(new { choices = new[] {
 				new { finish_reason = reply.Finish, delta = new { content = reply.Text } }
 			} });
-			return new(HttpStatusCode.OK) { Content = new StringContent("data: " + data + "\n\ndata: [DONE]\n\n") };
+			static string Frame(object delta) => "data: " + JsonSerializer.Serialize(new { choices = new[] { new { delta } } }) + "\n\n";
+			string prelude = Prefix.Length > 0 ? Frame(new { content = Prefix }) : "";
+			if (Requests.Count == 1)
+				prelude += string.Concat(Reasoning.Chunk(7).Select(chunk => Frame(new { reasoning_content = new string(chunk) })));
+			return new(HttpStatusCode.OK) { Content = new StringContent(prelude + "data: " + data + "\n\ndata: [DONE]\n\n") };
 		}
 	}
 }
