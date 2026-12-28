@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -8,18 +9,27 @@ internal enum EngineFault { Unknown, Memory, FlashAttention, Device, Model, Time
 
 internal sealed record FailureWindow(EngineFault Reason, int Count, long AvailableMiB, DateTimeOffset Until)
 {
+	internal static TimeSpan Duration(EngineFault reason, int count) => reason switch
+	{
+		EngineFault.FlashAttention => TimeSpan.FromDays(7),
+		EngineFault.Device => TimeSpan.FromHours(12),
+		EngineFault.Memory => TimeSpan.FromMinutes(5 * (1 << (count - 1))),
+		_ => TimeSpan.FromMinutes(1 << count)
+	};
+
 	internal bool Active(DateTimeOffset now, long free) => Until > now &&
 		(Reason != EngineFault.Memory || free < AvailableMiB + 768);
 }
 
-// One store per LocalModel, used by its serialized inference/prepare path.
+// Shared by all local providers under one runtime root. Reads and read/modify/write operations use the same monitor.
 // The cache can be discarded at any time. User settings are never written here.
 internal sealed class RuntimeProfileStore(string root)
 {
 	internal const string FileName = "runtime-profile.json";
 	private sealed class Snapshot
 	{
-		public int Schema { get; set; } = 1;
+		public int Schema { get; set; } = 2;
+		public int PolicyVersion { get; set; } = 2;
 		public Dictionary<string, PerformanceHistory> Runs { get; set; } = [];
 		public Dictionary<string, FailureWindow> Faults { get; set; } = [];
 	}
@@ -46,34 +56,71 @@ internal sealed class RuntimeProfileStore(string root)
 		return Hash($"{hardware}|{Stamp(Path.Combine(engine, "llama-server-impl.dll"))}|{Stamp(Path.Combine(engine, "llama-server.exe"))}|{Stamp(weights)}|{Stamp(projector)}|{removable}|{context}");
 	}
 
+	[MethodImpl(MethodImplOptions.Synchronized)]
 	internal PerformanceHistory History(string key, DateTimeOffset now)
 	{
 		if (!Data.Runs.TryGetValue(key, out var h) || now - h.Updated > TimeSpan.FromDays(30)) return new();
 		if (now - h.LastValid > TimeSpan.FromDays(7))
-			return h with { ValidSamples = 0, GenTps = 0, Budget = 0, Trend = 0, LastChange = default };
+			h = h with { ValidSamples = 0, GenTps = 0 };
+		if (now - h.Updated > TimeSpan.FromDays(7))
+			h = h with { Budget = 0, Trend = 0, LastChange = default, FirstAnswerMs = 0 };
+		if (now - h.LastPrompt > TimeSpan.FromDays(7))
+			h = h with { PromptSamples = 0, PromptTps = 0 };
 		return h;
 	}
 
+	[MethodImpl(MethodImplOptions.Synchronized)]
+	internal PerformanceHistory History(PlanCandidate candidate, bool image, DateTimeOffset now)
+	{
+		var scene = History(candidate.Stats(image), now);
+		var backend = History(candidate.BackendKey, now);
+		return scene with { ValidSamples = backend.ValidSamples, GenTps = backend.GenTps,
+			LastValid = backend.LastValid, LastStall = backend.LastStall };
+	}
+
+	[MethodImpl(MethodImplOptions.Synchronized)]
+	internal PerformanceHistory Observe(PlanCandidate candidate, bool image, InferenceMetrics sample, DateTimeOffset now)
+	{
+		var old = History(candidate, image, now);
+		var backend = History(candidate.BackendKey, now);
+		if (!sample.Retried && sample.OffloadedLayers is int count && backend.OffloadedLayers is int prior && prior != count)
+			old = old with { ValidSamples = 0, GenTps = 0, LastValid = default, Trend = 0,
+				PromptTps = 0, PromptSamples = 0, FirstAnswerMs = 0 };
+		var updated = AdaptivePolicy.Observe(old, sample, candidate.Plan, image, now);
+		Data.Runs[candidate.BackendKey] = backend with {
+			OffloadedLayers = sample.Retried ? backend.OffloadedLayers : sample.OffloadedLayers ?? backend.OffloadedLayers,
+			ValidSamples = updated.ValidSamples,
+			GenTps = updated.GenTps, LastValid = updated.LastValid, Updated = now, Completed = backend.Completed + 1 };
+		RecordSuccess(candidate.Stats(image), updated with { GenTps = 0, ValidSamples = 0, LastValid = default,
+			LastStall = default }, candidate.Risks(image));
+		return updated;
+	}
+
+	[MethodImpl(MethodImplOptions.Synchronized)]
+	internal void RecordStall(PlanCandidate candidate, DateTimeOffset now)
+	{
+		Data.Runs[candidate.BackendKey] = History(candidate.BackendKey, now) with { LastStall = now, Updated = now };
+		dirty = true;
+		Flush();
+	}
+
+	[MethodImpl(MethodImplOptions.Synchronized)]
 	internal bool Blocked(string key, long free, DateTimeOffset now) =>
 		Data.Faults.TryGetValue(key, out var f) && f.Active(now, free);
 
+	[MethodImpl(MethodImplOptions.Synchronized)]
 	internal void RecordFailure(string key, EngineFault reason, long available, DateTimeOffset now)
 	{
 		if (reason is EngineFault.Model or EngineFault.Timeout) return;
 		int count = Math.Min(6, 1 + (Data.Faults.GetValueOrDefault(key)?.Count ?? 0));
-		TimeSpan duration = reason switch
-		{
-			EngineFault.FlashAttention => TimeSpan.FromDays(7),
-			EngineFault.Device => TimeSpan.FromHours(12),
-			EngineFault.Memory => TimeSpan.FromMinutes(5 * (1 << (count - 1))),
-			_ => TimeSpan.FromMinutes(1 << count)
-		};
+		TimeSpan duration = FailureWindow.Duration(reason, count);
 		Data.Faults[key] = new(reason, count, available, now + duration);
 		AppLog.Event("cooldown", new { reason, count, minutes = duration.TotalMinutes });
 		dirty = true;
 		Flush();
 	}
 
+	[MethodImpl(MethodImplOptions.Synchronized)]
 	internal void RecordSuccess(string key, PerformanceHistory history, IEnumerable<string> recovered)
 	{
 		Data.Runs[key] = history;
@@ -89,17 +136,42 @@ internal sealed class RuntimeProfileStore(string root)
 		{
 			if (!File.Exists(path)) return new();
 			using var file = File.OpenRead(path);
-			if (file.Length > 256 * 1024) return new();
-			var data = JsonSerializer.Deserialize<Snapshot>(file, AppSettings.JsonOptions);
-			if (data?.Schema > 1) readOnly = true;
-			if (data is not { Schema: 1, Runs: not null, Faults: not null }) return new();
+			if (file.Length > 256 * 1024) { readOnly = true; return new(); }
+			using var document = JsonDocument.Parse(file);
+			var root = document.RootElement;
+			if (root.ValueKind != JsonValueKind.Object) return new();
+			// Inspect versions before deserializing a potentially incompatible future layout.
+			int Version(string name) => root.EnumerateObject().FirstOrDefault(p =>
+				string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase)).Value is { ValueKind: JsonValueKind.Number } n
+				&& n.TryGetInt32(out int value) ? value : 0;
+			int schema = Version("Schema"), policy = Version("policy_version");
+			if (schema > 2 || policy > 2) { readOnly = true; return new(); }
+			var data = root.Deserialize<Snapshot>(AppSettings.JsonOptions);
+			if (schema is not (1 or 2) || data is not { Runs: not null, Faults: not null }) return new();
 			var now = DateTimeOffset.UtcNow;
-			data.Runs = data.Runs.Where(p => p.Key.Length == 32 && p.Value is { IsSane: true } h &&
-				h.Updated <= now && h.LastChange <= now && h.LastValid <= now)
-				.OrderByDescending(p => p.Value.Updated).Take(96).ToDictionary();
+			if (schema != 2 || policy != 2) data.Runs.Clear(); // Only launch fault keys retain their meaning.
+			data.Schema = data.PolicyVersion = 2;
+			DateTimeOffset Clamp(DateTimeOffset t) => t > now ? now : t;
+			bool Future(PerformanceHistory h) => new[] { h.Updated, h.LastValid, h.LastChange, h.LastPrompt, h.LastStall }
+				.Any(t => t > now.AddDays(1));
+			// Preserve the original file on a machine with a grossly incorrect clock.
+			if (data.Runs.Values.Any(h => h != null && Future(h)) || data.Faults.Values.Any(f => f?.Until > now.AddDays(8)))
+				readOnly = true;
+			data.Runs = data.Runs.Where(p => p.Key.Length == 32 && p.Value is { IsSane: true } h && !Future(h))
+				.OrderByDescending(p => p.Value.Updated).Take(96).ToDictionary(p => p.Key, p =>
+				{
+					var h = p.Value;
+					return h with { Updated = Clamp(h.Updated), LastValid = Clamp(h.LastValid),
+						LastChange = Clamp(h.LastChange), LastPrompt = Clamp(h.LastPrompt), LastStall = Clamp(h.LastStall) };
+				});
 			data.Faults = data.Faults.Where(p => p.Key.Length == 32 && p.Value is { Count: > 0 and <= 6, AvailableMiB: >= 0 } f &&
 				f.Until <= now.AddDays(8) && f.Until > now.AddDays(-7) && Enum.IsDefined(f.Reason))
-				.OrderByDescending(p => p.Value.Until).Take(48).ToDictionary();
+				.OrderByDescending(p => p.Value.Until).Take(48).ToDictionary(p => p.Key, p =>
+				{
+					var f = p.Value;
+					var cap = now + FailureWindow.Duration(f.Reason, f.Count);
+					return f.Until > cap ? f with { Until = cap } : f;
+				});
 			return data;
 		}
 		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
@@ -109,6 +181,7 @@ internal sealed class RuntimeProfileStore(string root)
 		}
 	}
 
+	[MethodImpl(MethodImplOptions.Synchronized)]
 	internal void Flush()
 	{
 		if (!dirty || readOnly || snapshot == null) return;

@@ -140,12 +140,9 @@ internal static class OnlineTests
 			http.Status = HttpStatusCode.OK;
 			http.CustomEnding = ending;
 			var retryShot = new DirectScreenshotSource([4, 5, 6], 77, 42);
-			try
-			{
-				await workflow.RunAsync(binding, _ => { }, default, retryShot);
-				throw new Exception($"Bad SSE ending accepted: {ending}");
-			}
-			catch (AnswerUnavailableException) { }
+			await workflow.RunAsync(binding, _ => { }, default, retryShot);
+			if (workflow.View is not { Phase: AnswerPhase.Partial, Text.Length: > 0, Delivery: null })
+				throw new Exception($"Interrupted SSE did not preserve the partial response: {ending}");
 			if (dest.Writes != 2) throw new Exception("Partial answer delivered");
 		}
 		foreach (var status in new[] { HttpStatusCode.Unauthorized, HttpStatusCode.TooManyRequests })
@@ -203,6 +200,8 @@ internal static class OnlineTests
 
 			using var json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token));
 			var body = json.RootElement;
+			foreach (string key in new[] { "grammar", "reasoning_budget_tokens", "chat_template_kwargs", "cache_prompt", "repeat_penalty" })
+				if (body.TryGetProperty(key, out _)) throw new Exception($"Local parameter leaked: {key}");
 			var instructions = body.GetProperty("messages")[0].GetProperty("content").GetString()!;
 			if (!instructions.StartsWith(AnswerInstructions.General, StringComparison.Ordinal) || instructions.Contains("禁止用 Markdown") || (!ExpectImage && instructions != AnswerInstructions.General))
 				throw new Exception("Unexpected task or format restrictions");

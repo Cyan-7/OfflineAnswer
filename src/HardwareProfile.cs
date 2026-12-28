@@ -141,34 +141,51 @@ internal static class HardwareProfile
 	}
 
 
-	internal static async Task<List<GpuProbe>> DevicesAsync(string engine, CancellationToken token)
+	internal static async Task<List<GpuProbe>> DevicesAsync(string engine, CancellationToken token, string? load = null)
 	{
-		if (!HasVulkanBackend(engine)) return [];
+		List<GpuProbe> Failed(string reason)
+		{
+			AppLog.Event("gpu_probe", new { load, reason, adapters = EnumerateAdapters().Select(a =>
+				new { a.Name, a.VendorId, a.DeviceId, a.IsDiscrete }) });
+			return [];
+		}
+		if (!HasVulkanBackend(engine)) return Failed("no_vulkan");
 		using var proc = new Process { StartInfo = EngineInfo(engine) };
 		proc.StartInfo.ArgumentList.Add("--list-devices");
 		using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
 		timeout.CancelAfter(TimeSpan.FromSeconds(8));
 		try
 		{
-			if (!proc.Start()) return [];
+			if (!proc.Start()) return Failed("launch_failed");
 			try
 			{
 				var stdout = proc.StandardOutput.ReadToEndAsync(timeout.Token);
 				var stderr = proc.StandardError.ReadToEndAsync(timeout.Token);
 				await proc.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
 				var text = await stdout + "\n" + await stderr;
-				if (proc.ExitCode != 0) return [];
+				if (proc.ExitCode != 0) return Failed("enumeration_failed");
 				// Sample after enumeration. WDDM can still be releasing a previous
 				// model's allocations at the start of a model/vision switch.
-				return MatchDevices(EnumerateAdapters(), text);
+				var adapters = EnumerateAdapters();
+				var listed = ParseDevices(text);
+				var methods = new Dictionary<string, string>();
+				var matched = MatchDevices(adapters, listed, methods);
+				AppLog.Event("gpu_probe", new
+				{
+					load, adapters = adapters.Select(a => new { a.Name, a.VendorId, a.DeviceId, a.IsDiscrete, a.Measured,
+						totalMib = a.TotalVramMiB, freeMib = a.FreeVramMiB }),
+					vulkan = listed.Select(d => new { d.Device, d.Name, d.TotalMib, d.FreeMib,
+						method = methods.GetValueOrDefault(d.Device), matched = matched.Any(m => m.Device == d.Device) })
+				});
+				return matched;
 			}
 			finally
 			{
 				if (!proc.HasExited) proc.Kill();
 			}
 		}
-		catch (OperationCanceledException) when (!token.IsCancellationRequested) { return []; }
-		catch (Exception e) when (e is IOException or System.ComponentModel.Win32Exception or InvalidOperationException) { return []; }
+		catch (OperationCanceledException) when (!token.IsCancellationRequested) { return Failed("timeout"); }
+		catch (Exception e) when (e is IOException or System.ComponentModel.Win32Exception or InvalidOperationException) { return Failed("probe_failed"); }
 	}
 
 	internal static ProcessStartInfo EngineInfo(string engine)
@@ -184,20 +201,49 @@ internal static class HardwareProfile
 		return start;
 	}
 
-	internal static List<GpuProbe> MatchDevices(List<GpuProbe> adapters, string text)
+	internal sealed record VulkanDevice(string Device, string Name, long TotalMib, long FreeMib);
+
+	internal static List<VulkanDevice> ParseDevices(string text)
+	{
+		List<VulkanDevice> devices = [];
+		foreach (Match m in Regex.Matches(text,
+			@"(?m)^[ \t]*(Vulkan\d+):[ \t]*([^\r\n]+?)[ \t]+\((\d+) MiB,[ \t]*(\d+) MiB free\)"))
+		{
+			if (long.TryParse(m.Groups[3].Value, out long total) && long.TryParse(m.Groups[4].Value, out long free))
+				devices.Add(new(m.Groups[1].Value, m.Groups[2].Value, total, free));
+		}
+		return devices;
+	}
+
+	internal static List<GpuProbe> MatchDevices(List<GpuProbe> adapters, List<VulkanDevice> listed,
+		Dictionary<string, string>? methods = null)
 	{
 		static string Canonical(string name) => new(name.Where(char.IsLetterOrDigit).Select(char.ToUpperInvariant).ToArray());
-		List<GpuProbe> result = [];
-		foreach (Match match in Regex.Matches(text, @"(?m)^\s*(Vulkan\d+):\s*(.+?)\s+\((\d+) MiB, (\d+) MiB free\)"))
+		static string Alias(string name, uint vendor)
 		{
-			string name = Canonical(match.Groups[2].Value);
-			var matches = adapters.Where(a => Canonical(a.Name) == name).ToArray();
-			// For identical cards prefer the more conservative headroom. Never assume DXGI index == Vulkan index.
-			if (matches.Length == 0 && adapters.Count == 1 && Regex.Count(text, @"Vulkan\d+:") == 1)
-				matches = [adapters[0]];
-			if (matches.Length == 0 || !long.TryParse(match.Groups[4].Value, out long free)) continue;
-			var a = matches.MinBy(x => x.FreeVramMiB)!;
-			result.Add(a with { Device = match.Groups[1].Value, BudgetMiB = free, FreeVramMiB = Math.Min(a.FreeVramMiB, free) });
+			name = Regex.Replace(name.ToUpperInvariant(), @"\(R\)|\(TM\)|[®™]", "").Trim();
+			if (vendor == 0x8086) name = Regex.Replace(name, @"\s*\([A-Z]{2,5}\s+GT[0-9]+\)$", "");
+			name = Regex.Replace(name, @"\s+SERIES$", "");
+			string prefix = vendor switch { 0x10DE => "NVIDIA", 0x1002 => "AMD", 0x8086 => "INTEL", _ => "" };
+			return Canonical(name.StartsWith(prefix + " ", StringComparison.Ordinal) ? name[prefix.Length..] : name);
+		}
+		List<GpuProbe> result = [];
+		foreach (var device in listed)
+		{
+			var matches = adapters.Where(a => Canonical(a.Name) == Canonical(device.Name)).ToArray();
+			bool exact = matches.Length > 0;
+			if (!exact)
+				matches = adapters.Where(a => a.VendorId is 0x10DE or 0x1002 or 0x8086 &&
+					Alias(a.Name, a.VendorId) == Alias(device.Name, a.VendorId)).ToArray();
+			bool ambiguous = matches.Select(a => (a.VendorId, a.DeviceId, a.IsDiscrete, a.TotalVramMiB, a.Driver)).Distinct().Count() > 1;
+			if (methods != null) methods[device.Device] = ambiguous ? "ambiguous" : matches.Length switch
+			{
+				0 => "unmatched", 1 => exact ? "exact" : "vendor_alias", _ => "identical_minimum"
+			};
+			if (matches.Length == 0 || ambiguous) continue;
+			var a = matches.MinBy(x => x.SafeVramMiB)!;
+			result.Add(a with { Device = device.Device, BudgetMiB = device.FreeMib,
+				SharedMiB = matches.Min(x => x.SharedMiB), FreeVramMiB = Math.Min(a.FreeVramMiB, device.FreeMib) });
 		}
 		return result;
 	}

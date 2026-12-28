@@ -3,10 +3,13 @@ namespace OfflineAnswer;
 // The same task reaches either provider. Only optional context changes the instructions.
 internal static class AnswerInstructions
 {
-	internal const string General = """
-		按原题要求直接作答，逐项完成所有任务，核对条件与结果。尊重指定的语言、方法和格式，要求原文或特定格式时只输出内容本身。
-		默认用简洁的中文纯文本，按需给出关键依据或代码。条件不足时给出能确定的结果并指出缺少的信息，不编造条件。
+	private const string Rules = """
+		选择题只输出正确选项的字母，单选一个，多选连写，不复述选项，不解释。多道题按题号分行。
+		简答题只列得分要点。综合题按小问给出结果及必要的过程或代码，不重复题干。条件不足时指出缺失信息，不编造。
 		""";
+
+	internal const string General = "按原题指定的语言、方法和格式直接作答。默认用简洁的中文纯文本。\n" + Rules;
+	private const string LocalVision = "按原题指定的语言、方法和格式直接作答。明确要求解释或推导时给出过程，否则遵循以下默认规则。\n" + Rules;
 
 	internal const string ScreenshotLabel = "截图提问";
 
@@ -24,16 +27,17 @@ internal static class AnswerInstructions
 			throw new AnswerUnavailableException("截图过大，请缩小选区。");
 	}
 
-	internal static object[] Messages(Question question, string reference = "", bool compact = false)
+	internal static object[] Messages(Question question, string reference = "", bool compact = false, bool local = false)
 	{
-		string system = General;
 		string input = question.Text;
 		bool image = !question.Image.IsEmpty;
+		string system = local && image ? LocalVision : General;
 		if (image)
 		{
 			system += "\n结合原图中的文字、图形、表格和符号作答。看不清时指出具体位置。";
 			if (string.IsNullOrWhiteSpace(input) || input == ScreenshotLabel)
-				input = "请解答图中的内容。若只有片段、没有明确问句，请说明其含义或求出结果，避免仅抄写原文。";
+				input = local ? "独立解答图中题目，忽略已选标记。选择题只写正确选项字母。简答题只列要点。综合题按小问用紧凑表格或算式列出过程，再给结果。若只有片段，请说明含义或求出结果。"
+					: "独立解答图中题目，忽略已有勾选，遵循题目要求。";
 		}
 		if (reference.Length > 0)
 		{

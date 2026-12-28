@@ -23,22 +23,26 @@ internal static class InferenceTrace
 		};
 	}
 
-	internal sealed class Attempt(int number, int budget, double temperature, CancellationToken token) : IDisposable
+	internal sealed class Attempt(int number, int budget, double temperature, CancellationToken token, string? load) : IDisposable
 	{
 		private readonly Stopwatch timer = Stopwatch.StartNew();
 		internal readonly InferenceMetrics Metrics = new();
 		internal int? Http;
 		internal string Finish = "interrupted";
-		internal int AnswerChars;
 		public void Dispose()
 		{
 			var m = Metrics;
 			AppLog.Event("generation", new
 			{
-				number, budget, temperature, http = Http, finish = token.IsCancellationRequested ? "cancelled" : Finish,
+				load, number, budget, temperature, http = Http, finish = token.IsCancellationRequested ? GenerationMonitor.CancellationReason.ToString() : Finish,
 				elapsedMs = timer.ElapsedMilliseconds, m.FirstTokenMs, m.FirstAnswerMs,
-				m.PromptTokens, m.CachedTokens, m.EvaluatedTokens, m.GeneratedTokens,
-				m.PromptTps, m.GenTps, m.ThinkingChars, answerChars = AnswerChars
+				promptTokens = m.PromptTokens > 0 ? (int?)m.PromptTokens : null,
+				cachedTokens = m.PromptTokens > 0 || m.EvaluatedTokens > 0 ? (int?)m.CachedTokens : null,
+				evaluatedTokens = m.PromptTokens > 0 || m.EvaluatedTokens > 0 ? (int?)m.EvaluatedTokens : null,
+				usageKnown = m.GeneratedTokens > 0,
+				generatedTokens = m.GeneratedTokens > 0 ? (int?)m.GeneratedTokens : null,
+				promptTps = m.PromptTps > 0 ? (double?)m.PromptTps : null,
+				genTps = m.GenTps > 0 ? (double?)m.GenTps : null, m.ThinkingChars, m.AnswerChars
 			});
 		}
 	}

@@ -2,6 +2,16 @@ using System.Diagnostics;
 
 namespace OfflineAnswer;
 
+internal enum VisionRequirement { TextOnly, PreferVision, RequireVision }
+
+internal sealed class VisionPreference
+{
+	internal volatile bool LastWasImage;
+	internal VisionRequirement Warmup => LastWasImage ? VisionRequirement.PreferVision : VisionRequirement.TextOnly;
+	internal static bool Mount(VisionRequirement need, bool available, bool lazy) => available &&
+		(need != VisionRequirement.TextOnly || !lazy);
+}
+
 internal sealed class LocalModel(string root, AppSettings settings, LibraryIndexService? sharedIndex = null) : IDisposable
 {
 	private readonly ModelEntry model = settings.ActiveModelProfile;
@@ -12,6 +22,10 @@ internal sealed class LocalModel(string root, AppSettings settings, LibraryIndex
 
 	private readonly SemaphoreSlim gate = new(1, 1);
 	internal RuntimeProfileStore Profiles { get; init; } = new(root);
+	// Non-default values are used by the opt-in offline quality comparison only.
+	internal double? Temperature { get; init; }
+	internal int Seed { get; init; } = 42;
+	internal VisionPreference Preference { get; init; } = new();
 	private EngineSession? session;
 	private volatile InferencePlan? activePlan;
 	private int disposed;
@@ -49,7 +63,7 @@ internal sealed class LocalModel(string root, AppSettings settings, LibraryIndex
 	{
 		using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellation, lifetime.Token);
 		await gate.WaitAsync(linked.Token).ConfigureAwait(false);
-		try { return (await EnsureReadyAsync(false, linked.Token).ConfigureAwait(false)).Address; }
+		try { return (await EnsureReadyAsync(Preference.Warmup, linked.Token).ConfigureAwait(false)).Address; }
 		finally { gate.Release(); }
 	}, cancellation);
 
@@ -60,11 +74,15 @@ internal sealed class LocalModel(string root, AppSettings settings, LibraryIndex
 		session = null;
 	}
 
-	private async Task<EngineSession> EnsureReadyAsync(bool image, CancellationToken cancellation,
+	private async Task<EngineSession> EnsureReadyAsync(VisionRequirement requirement, CancellationToken cancellation,
 		PlanCandidate? crashed = null, EngineFault crash = EngineFault.Unknown)
 	{
 		cancellation.ThrowIfCancellationRequested();
-		if (session is { Exited: false } live && (!image || live.Mounted)) return live;
+		bool required = requirement == VisionRequirement.RequireVision;
+		bool vision = File.Exists(projector);
+		if (required && !vision) throw new AnswerUnavailableException("当前模型缺少视觉投影文件，无法识别截图。");
+		bool image = required || requirement == VisionRequirement.PreferVision && vision;
+		if (session is { Exited: false } live && (!required || live.Mounted)) return live;
 		if (session is { Exited: true } lost)
 		{
 			crashed = lost.Candidate;
@@ -78,8 +96,6 @@ internal sealed class LocalModel(string root, AppSettings settings, LibraryIndex
 			throw new FileNotFoundException("缺少推理引擎 engine-13045/llama-server.exe。请重新解压便携包。", enginePath);
 		if (!File.Exists(weights))
 			throw new FileNotFoundException($"缺少模型 {model.File}。请重新解压便携包或在 config.json 中切换模型。", weights);
-		bool vision = File.Exists(projector);
-		if (image && !vision) throw new AnswerUnavailableException("当前模型缺少视觉投影文件，无法识别截图。");
 
 		using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
 		deadline.CancelAfter(TimeSpan.FromMinutes(3));
@@ -90,19 +106,21 @@ internal sealed class LocalModel(string root, AppSettings settings, LibraryIndex
 			bool removable = HardwareProfile.IsRemovableDrive(weights);
 			var cpu = CpuTopology.Read();
 			var machine = RuntimeProfileStore.EnvironmentKey(engineDirectory, weights, projector, cpu, removable, model.ContextSize);
-			var devices = settings.GpuMode == "cpu" ? [] : await HardwareProfile.DevicesAsync(engineDirectory, token).ConfigureAwait(false);
+			string load = Guid.NewGuid().ToString("N")[..12];
+			var decisions = new List<object>();
+			var devices = settings.GpuMode == "cpu" ? [] : await HardwareProfile.DevicesAsync(engineDirectory, token, load).ConfigureAwait(false);
 			static long MiB(string file) => (new FileInfo(file).Length + 1048575) / 1048576;
 			long ram = HardwareProfile.GetAvailablePhysicalMemoryMiB();
 			bool vulkan = HardwareProfile.HasVulkanBackend(engineDirectory);
 			var plans = InferencePlanner.Candidates(devices, vulkan,
 				cpu, settings.Threads, removable, ram, MiB(weights),
-				vision ? MiB(projector) : 0, model.ContextSize, settings.GpuMode, machine, image, Profiles, DateTimeOffset.UtcNow, model.File);
+				vision ? MiB(projector) : 0, model.ContextSize, settings.GpuMode, machine, image, Profiles, DateTimeOffset.UtcNow, model.File,
+				(c, reason) => decisions.Add(new { device = c.Gpu?.Device, c.Plan.Tier, reason }));
 			if (crashed is { Plan.UseGpu: true })
 				plans.RemoveAll(next => InferencePlanner.SkipAfter(crashed, next, crash));
-			string load = Guid.NewGuid().ToString("N")[..12];
 			AppLog.Event("plan", new
 			{
-				load, model = InferenceTrace.Model(model.File), engine = "13045", weightsMib = MiB(weights),
+				load, requirement, decisions, model = InferenceTrace.Model(model.File), engine = "13045", weightsMib = MiB(weights),
 				projectorMib = vision ? MiB(projector) : 0, image, removable, vulkan, requestedContext = model.ContextSize,
 				settings.GpuMode, settings.Threads, cpuName = InferenceTrace.CpuName(), cpu,
 				ramAvailableMib = ram, ramTotalMib = HardwareProfile.TotalMemoryMiB(),
@@ -119,7 +137,7 @@ internal sealed class LocalModel(string root, AppSettings settings, LibraryIndex
 				var plan = candidate.Plan;
 				if (plan.UseGpu && attempts >= 3) continue;
 				token.ThrowIfCancellationRequested();
-				bool mount = image || vision && !plan.LazyMmproj;
+				bool mount = VisionPreference.Mount(requirement, vision, plan.LazyMmproj);
 				var pending = new EngineSession(candidate, mount) { LoadId = load };
 				attempts++;
 				long before = elapsed.ElapsedMilliseconds;
@@ -129,7 +147,7 @@ internal sealed class LocalModel(string root, AppSettings settings, LibraryIndex
 					token.ThrowIfCancellationRequested();
 					session = pending;
 					activePlan = plan;
-					AppLog.Event("engine_ready", new { load, attempts, mount, plan = InferenceTrace.Plan(candidate),
+					AppLog.Event("engine_ready", new { load, attempts, mount, pending.OffloadedLayers, plan = InferenceTrace.Plan(candidate),
 						startMs = elapsed.ElapsedMilliseconds - before, totalMs = elapsed.ElapsedMilliseconds,
 						ramAvailableMib = HardwareProfile.GetAvailablePhysicalMemoryMiB() });
 					return pending;
@@ -140,9 +158,20 @@ internal sealed class LocalModel(string root, AppSettings settings, LibraryIndex
 					AppLog.Event("engine_failed", new { load, attempts, mount, plan = InferenceTrace.Plan(candidate),
 						ex.Fault, ex.ExitCode, elapsedMs = elapsed.ElapsedMilliseconds - before });
 					// Optional vision must not prevent a text-only launch.
-					if (mount && !image && ex.Fault is EngineFault.Model or EngineFault.Memory or EngineFault.Unknown)
+					if (mount && !required)
 					{
+						requirement = VisionRequirement.TextOnly;
+						image = false;
+						vision = false;
+						AppLog.Event("vision_fallback", new { load, attempts, ex.Fault });
 						plans.Insert(0, candidate with { Plan = plan with { LazyMmproj = true } });
+						continue;
+					}
+					if (!plan.UseGpu && plans.Count > 0 && ex.Fault != EngineFault.Model)
+					{
+						// A failed CPU trial must not strand a previously usable GPU configuration.
+						Profiles.RecordFailure(candidate.Fault(EngineFault.Unknown, image), EngineFault.Unknown,
+							candidate.AvailableMiB, DateTimeOffset.UtcNow);
 						continue;
 					}
 					if (!plan.UseGpu || ex.Fault == EngineFault.Model) throw;
@@ -191,14 +220,24 @@ internal sealed class LocalModel(string root, AppSettings settings, LibraryIndex
 		long? readyMs = null, firstTextMs = null;
 		string outcome = "failed";
 		int recoveries = 0;
+		string? requestLoad = null;
+		PlanCandidate? requestPlan = null;
+		string stage = "waiting";
+		GenerationEndReason? endReason = null;
 		try
 		{
 			await gate.WaitAsync(token).ConfigureAwait(false);
 			entered = true;
+			stage = "loading";
 			AnswerInstructions.Validate(question);
 			bool image = !question.Image.IsEmpty;
 			await emit(new(Stage: image && session?.Mounted != true ? "加载视觉模块" : "准备中")).ConfigureAwait(false);
-			var engine = await EnsureReadyAsync(image, token).ConfigureAwait(false);
+			Preference.LastWasImage = image;
+			var need = image ? VisionRequirement.RequireVision : VisionRequirement.TextOnly;
+			var previous = session;
+			var engine = await EnsureReadyAsync(need, token).ConfigureAwait(false);
+			requestLoad = engine.LoadId;
+			requestPlan = engine.Candidate;
 			readyMs = watch.ElapsedMilliseconds;
 			for (int round = 0; ; round++)
 			{
@@ -206,51 +245,86 @@ internal sealed class LocalModel(string root, AppSettings settings, LibraryIndex
 				bool retried = false;
 				ValueTask Forward(AnswerChunk chunk)
 				{
-					streamed |= !string.IsNullOrEmpty(chunk.Delta);
+					if (chunk.Stage != null) stage = chunk.Stage switch
+					{
+						"检索资料" => "retrieval", "思考中" => "reasoning", "生成中" => "answer", _ => "prefill"
+					};
+					streamed |= !string.IsNullOrWhiteSpace(chunk.Delta);
 					if (!string.IsNullOrWhiteSpace(chunk.Delta)) firstTextMs ??= watch.ElapsedMilliseconds;
 					retried |= chunk.ReplaceText != null;
 					return emit(chunk);
 				}
 				try
 				{
-					await AnswerOnceAsync(engine, question, Forward, token, round > 0).ConfigureAwait(false);
+					await AnswerOnceAsync(engine, question, Forward, token, round > 0, engine != previous, watch).ConfigureAwait(false);
+					endReason = GenerationEndReason.Completed;
 					outcome = "ok";
 					return;
+				}
+				catch (GenerationInterrupted ex) when (ex.Reason == GenerationEndReason.Stalled)
+				{
+					AppLog.Event("engine_recycle", new { load = engine.LoadId, reason = ex.Reason });
+					StopServer();
+					Profiles.RecordStall(engine.Candidate, DateTimeOffset.UtcNow);
+					throw;
 				}
 				catch (Exception ex) when (!token.IsCancellationRequested &&
 					ex is HttpRequestException or IOException or AnswerUnavailableException or System.Text.Json.JsonException)
 				{
 					if (!engine.Exited && engine.Fault == EngineFault.Unknown && ex is HttpRequestException or IOException)
 						await Task.Delay(150, token).ConfigureAwait(false);
-					if (!engine.Exited && engine.Fault == EngineFault.Unknown) throw;
+					if (!engine.Exited && engine.Fault == EngineFault.Unknown)
+					{
+						if (ex is not GenerationInterrupted { Reason: GenerationEndReason.EmptyResponse
+							or GenerationEndReason.ContextLimit or GenerationEndReason.OutputLimit or GenerationEndReason.LengthLimitUnknown })
+							await ReleaseSlotAsync(engine).ConfigureAwait(false);
+						throw;
+					}
 					token.ThrowIfCancellationRequested();
 					var failed = engine.Candidate;
 					var reason = engine.Fault;
 					StopServer();
 					RememberFailure(failed, reason, image);
 					// Don't overwrite a visible answer or multiply the normal content retry.
-					if (round != 0 || streamed || retried || reason == EngineFault.Model) throw;
+					if (round != 0 || streamed || retried || reason == EngineFault.Model)
+						throw new GenerationInterrupted(GenerationEndReason.EngineFailure);
 					await emit(new(Stage: "重新作答", ReferenceSource: "")).ConfigureAwait(false);
 					recoveries++;
-					engine = await EnsureReadyAsync(image, token, failed, reason).ConfigureAwait(false);
+					stage = "recovery";
+					engine = await EnsureReadyAsync(need, token, failed, reason).ConfigureAwait(false);
+					requestLoad = engine.LoadId;
+					requestPlan = engine.Candidate;
 				}
 			}
 		}
-		catch (OperationCanceledException) { outcome = "cancelled"; throw; }
-		catch (Exception error) { AppLog.Failure("request_failed", error); throw; }
+		catch (Exception error)
+		{
+			endReason = GenerationInterrupted.Classify(error);
+			outcome = endReason.ToString()!;
+			if (error is not (GenerationInterrupted or OperationCanceledException)) AppLog.Failure("request_failed", error);
+			throw;
+		}
 		finally
 		{
-			AppLog.Event("request_end", new { outcome, model = InferenceTrace.Model(model.File),
+			AppLog.Event("request_end", new { outcome, stage, endReason, partial = firstTextMs.HasValue && outcome != "ok" && endReason != GenerationEndReason.UserCancelled, model = InferenceTrace.Model(model.File),
 				image = !question.Image.IsEmpty, imageBytes = question.Image.Length, inputChars = question.Text?.Length,
 				readyMs, firstTextMs, totalMs = watch.ElapsedMilliseconds, recoveries,
-				load = entered ? session?.LoadId : null,
-				plan = entered && session != null ? InferenceTrace.Plan(session.Candidate) : null });
+				load = requestLoad,
+				plan = requestPlan != null ? InferenceTrace.Plan(requestPlan) : null });
 			if (entered) gate.Release();
 		}
 	}
 
+	private async Task ReleaseSlotAsync(EngineSession engine)
+	{
+		if (session != engine) return;
+		bool idle = await engine.WaitForIdleSlotAsync().ConfigureAwait(false);
+		AppLog.Event("slot_check", new { load = engine.LoadId, idle, recycled = !idle });
+		if (!idle && session == engine) StopServer();
+	}
+
 	private async Task AnswerOnceAsync(EngineSession engine, Question question,
-		Func<AnswerChunk, ValueTask> emit, CancellationToken token, bool recovering)
+		Func<AnswerChunk, ValueTask> emit, CancellationToken token, bool recovering, bool coldStart, Stopwatch requestTime)
 	{
 		var candidate = engine.Candidate;
 		var plan = candidate.Plan;
@@ -258,12 +332,14 @@ internal sealed class LocalModel(string root, AppSettings settings, LibraryIndex
 		int context = plan.EffectiveContextSize;
 		var timer = Stopwatch.StartNew();
 		string reference = "";
-		if (retrievalEnabled && !image)
+		if (!recovering && retrievalEnabled && (!image || context >= 2048 && HasImageSources))
 		{
 			await emit(new(Stage: "检索资料")).ConfigureAwait(false);
 			try
 			{
-				var found = FindReference(question.Text, context);
+				var found = image
+					? await ScreenshotReferenceAsync(question.Image, context, token).ConfigureAwait(false)
+					: FindReference(question.Text, context);
 				reference = found.Text;
 				if (found.Source != null)
 					await emit(new(ReferenceSource: found.Source)).ConfigureAwait(false);
@@ -275,23 +351,36 @@ internal sealed class LocalModel(string root, AppSettings settings, LibraryIndex
 		}
 		await emit(new(Stage: image ? "识图中" : "作答中")).ConfigureAwait(false);
 		long retrieval = timer.ElapsedMilliseconds;
-		string key = candidate.Stats(image);
-		var history = Profiles.History(key, DateTimeOffset.UtcNow);
+		var history = Profiles.History(candidate, image, DateTimeOffset.UtcNow);
 		int budget = AdaptivePolicy.Budget(plan, image, history);
+		double beforeSendMs = requestTime.Elapsed.TotalMilliseconds;
 		engine.BeginRequest();
-		var sample = await LocalInference.RunAsync(engine.Client, engine.Address, model.File, context,
-			question, reference, emit, token, budget).ConfigureAwait(false);
+		InferenceMetrics sample;
+		try
+		{
+			sample = await LocalInference.RunAsync(engine.Client, engine.Address, model.File, context,
+				question, recovering ? "" : reference, emit, token, budget, engine.ExitToken, recovering, Temperature, Seed, load: engine.LoadId).ConfigureAwait(false);
+		}
+		catch (OperationCanceledException) when (!lifetime.IsCancellationRequested)
+		{
+			await ReleaseSlotAsync(engine).ConfigureAwait(false);
+			throw;
+		}
 		token.ThrowIfCancellationRequested();
+		sample.RequestFirstMs = sample.FirstAnswerMs + beforeSendMs;
+		sample.TotalMs = requestTime.Elapsed.TotalMilliseconds;
 		sample.Retried |= recovering;
-		var updated = AdaptivePolicy.Observe(history, sample, plan, image, DateTimeOffset.UtcNow);
-		Profiles.RecordSuccess(key, updated, candidate.Risks(image));
+		sample.ColdStart = coldStart;
+		sample.OffloadedLayers = engine.OffloadedLayers;
+		var updated = Profiles.Observe(candidate, image, sample, DateTimeOffset.UtcNow);
 		AppLog.Event("tuning", new
 		{
-			image, retrievalMs = retrieval, retrievalEnabled, referenceChars = reference.Length, sample.Retried,
-			budget, nextBudget = updated.Budget, floor = plan.QualityFloor, updated.Trend, updated.ValidSamples,
-			accepted = updated.ValidSamples > history.ValidSamples, previousTps = history.GenTps, emaTps = updated.GenTps,
+			load = engine.LoadId, image, coldStart, promptAccepted = updated.PromptSamples > history.PromptSamples, retrievalMs = retrieval, retrievalEnabled, referenceChars = reference.Length, sample.Retried,
+			budget, nextBudget = updated.Budget,
+			floor = AdaptivePolicy.Floor(plan, image), updated.Trend, updated.ValidSamples,
+			accepted = !sample.Retried && sample.GeneratedTokens >= 32 && sample.GenTps is > 0 and <= 10000, previousTps = history.GenTps, emaTps = updated.GenTps,
 			sampleReason = sample.Retried ? "retry" : sample.GeneratedTokens < 32 ? "short" :
-				updated.ValidSamples == history.ValidSamples ? "invalid_rate" : "accepted",
+				sample.GenTps is not (> 0 and <= 10000) ? "invalid_rate" : "accepted",
 			emaFirstAnswerMs = updated.FirstAnswerMs, updated.Completed, updated.Retries,
 			ramAvailableMib = HardwareProfile.GetAvailablePhysicalMemoryMiB()
 		});
@@ -358,6 +447,58 @@ internal sealed class LocalModel(string root, AppSettings settings, LibraryIndex
 		}
 		if (cut > 0 && char.IsHighSurrogate(text[cut - 1])) cut--;
 		return text[..(boundary > cut / 2 ? boundary : cut)].Trim();
+	}
+
+	private bool HasImageSources => Library.Status.PassageCount > 0 || courseAnswers.Value.Available ||
+		File.Exists(Path.Combine(root, "knowledge", "network-textbook.json")) ||
+		File.Exists(Path.Combine(root, "knowledge", "algorithms.json"));
+
+	internal Func<ReadOnlyMemory<byte>, CancellationToken, Task<string>> Recognize { get; init; } = WindowsOcr.RecognizeImageAsync;
+
+	internal async Task<(string Text, string? Source)> ScreenshotReferenceAsync(ReadOnlyMemory<byte> bytes,
+		int context, CancellationToken token)
+	{
+		if (!retrievalEnabled || context < 2048 || !HasImageSources) return ("", null);
+		using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+		timeout.CancelAfter(TimeSpan.FromMilliseconds(1500));
+		var timer = Stopwatch.StartNew();
+		string recognized;
+		string result = "unavailable";
+		try
+		{
+			recognized = await Recognize(bytes, timeout.Token).WaitAsync(timeout.Token).ConfigureAwait(false);
+			result = string.IsNullOrWhiteSpace(recognized) ? "empty" : "read";
+		}
+		catch (Exception ex) when (ex is not OutOfMemoryException)
+		{
+			token.ThrowIfCancellationRequested();
+			result = timeout.IsCancellationRequested ? "timeout" : "unavailable";
+			return ("", null);
+		}
+		finally { AppLog.Event("image_ocr", new { result, elapsedMs = timer.ElapsedMilliseconds }); }
+		token.ThrowIfCancellationRequested();
+		if (!retrievalEnabled || recognized.Length is < 8 or > 1800) return ("", null);
+		// The bank checks the whole question including labels, numbers, and option order.
+		// For passages require the full OCR text as a contiguous literal, never just a keyword hit.
+		string query = recognized.ReplaceLineEndings("\n").Trim();
+		int budget = Math.Min(256, context / 2 - EstimateTokens(query) - 384);
+		if (budget < 80) return ("", null);
+		if (courseAnswers.Value.Find(query) is { Length: > 0 and <= 32 } key)
+			return FitReferenceToBudget([($"课程题库的候选答案为 {key}。", "课程题库")], budget);
+		if (query.Length < 12) return ("", null);
+		var passages = Library.FindTop(query, 3).Select(p => (p.Text, p.Source));
+		if (NetworkTextbook.IsNetworkQuestion(query))
+			passages = passages.Concat(network.Value.Find(query, 2).Select(p => (p.Text, $"教材 p.{p.Page}")));
+		else
+			passages = passages.Concat(knowledge.Value.Find(query).Select(p => (p.Notes, p.Title)));
+		foreach (var (text, source) in passages)
+		{
+			string normalized = text.ReplaceLineEndings("\n");
+			int index = normalized.IndexOf(query, StringComparison.Ordinal);
+			if (index < 0 || EstimateTokens(query) >= budget) continue;
+			return FitReferenceToBudget([(normalized[index..], source)], budget);
+		}
+		return ("", null);
 	}
 
 	private (string Text, string? Source) FindReference(string question, int context)

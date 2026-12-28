@@ -22,6 +22,37 @@ internal sealed class EngineSession(PlanCandidate candidate, bool mounted) : IDi
 	private nint serverJob;
 	private bool started;
 	private int fault;
+	private int offloaded = -1;
+	private volatile bool ready;
+	internal int? OffloadedLayers => Volatile.Read(ref offloaded) is >= 0 and int n ? n : null;
+	private readonly CancellationTokenSource exit = new();
+	internal CancellationToken ExitToken => exit.Token;
+
+	internal Task<bool> WaitForIdleSlotAsync() => WaitForIdleSlotAsync(Client, Address, ExitToken, TimeSpan.FromSeconds(3));
+
+	internal static async Task<bool> WaitForIdleSlotAsync(HttpClient client, Uri address, CancellationToken exited, TimeSpan limit)
+	{
+		using var grace = CancellationTokenSource.CreateLinkedTokenSource(exited);
+		grace.CancelAfter(limit);
+		try
+		{
+			while (!grace.IsCancellationRequested)
+			{
+				using var response = await client.GetAsync(new Uri(address, "slots"), grace.Token).ConfigureAwait(false);
+				if (response.IsSuccessStatusCode)
+				{
+					using var doc = System.Text.Json.JsonDocument.Parse(await response.Content.ReadAsStringAsync(grace.Token).ConfigureAwait(false));
+					if (doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Array && doc.RootElement.GetArrayLength() == 1 &&
+						doc.RootElement[0].ValueKind == System.Text.Json.JsonValueKind.Object &&
+						doc.RootElement[0].TryGetProperty("is_processing", out var active) &&
+						active.ValueKind == System.Text.Json.JsonValueKind.False) return true;
+				}
+				await Task.Delay(100, grace.Token).ConfigureAwait(false);
+			}
+		}
+		catch (Exception ex) when (ex is OperationCanceledException or HttpRequestException or IOException or System.Text.Json.JsonException) { }
+		return false;
+	}
 	internal PlanCandidate Candidate => candidate;
 	internal required string LoadId { get; init; }
 	internal bool Mounted => mounted;
@@ -65,6 +96,8 @@ internal sealed class EngineSession(PlanCandidate candidate, bool mounted) : IDi
 		server.ErrorDataReceived += Inspect;
 		server.OutputDataReceived += Inspect;
 		token.ThrowIfCancellationRequested();
+		server.EnableRaisingEvents = true;
+		server.Exited += OnExit;
 		started = server.Start();
 		if (!started) throw new InvalidOperationException("无法启动本地模型进程。");
 		AttachKillOnCloseJob(server);
@@ -104,6 +137,7 @@ internal sealed class EngineSession(PlanCandidate candidate, bool mounted) : IDi
 				using var response = await Client.GetAsync(new Uri(Address, "health"), probe.Token).ConfigureAwait(false);
 				if (response.IsSuccessStatusCode && !server.HasExited)
 				{
+					ready = true;
 					Volatile.Write(ref fault, 0);
 					return;
 				}
@@ -116,9 +150,27 @@ internal sealed class EngineSession(PlanCandidate candidate, bool mounted) : IDi
 		throw new EngineStartException(Fault, $"模型引擎启动失败（退出代码 {server.ExitCode}，{Fault}）。", server.ExitCode);
 	}
 
+	private void OnExit(object? sender, EventArgs args)
+	{
+		try { exit.Cancel(); } catch (ObjectDisposedException) { }
+	}
+
+	internal static int? ReadOffloadCount(string line)
+	{
+		// Only a complete loader report is comparable. Ignore estimates and fit targets.
+		int start = line.IndexOf("offloaded ", StringComparison.Ordinal);
+		if (start < 0) return null;
+		var value = line.AsSpan(start + 10);
+		int slash = value.IndexOf('/');
+		int end = value.IndexOf(" layers to GPU".AsSpan());
+		return slash > 0 && end > slash && int.TryParse(value[..slash], out int count) &&
+			int.TryParse(value[(slash + 1)..end], out int total) && total > 0 && count >= 0 && count <= total ? count : null;
+	}
+
 	private void Inspect(object sender, DataReceivedEventArgs line)
 	{
 		if (string.IsNullOrEmpty(line.Data)) return;
+		if (!ready && ReadOffloadCount(line.Data) is int layers) Volatile.Write(ref offloaded, layers);
 		// Keep only classified faults. Engine diagnostics may contain user input.
 		var reason = InferencePlanner.Classify(line.Data);
 		if (reason != EngineFault.Unknown) Interlocked.CompareExchange(ref fault, (int)reason, 0);
@@ -139,7 +191,7 @@ internal sealed class EngineSession(PlanCandidate candidate, bool mounted) : IDi
 			}
 		}
 		catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
-		finally { server.Dispose(); }
+		finally { server.Exited -= OnExit; server.Dispose(); exit.Dispose(); }
 	}
 
 	private void AttachKillOnCloseJob(Process process)

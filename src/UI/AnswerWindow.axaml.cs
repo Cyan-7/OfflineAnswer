@@ -487,7 +487,21 @@ public sealed partial class AnswerWindow : Window
 		string text;
 		string textKey = "OAMuted";
 
-		if (view.DeliveryPending)
+		if (view.Phase == AnswerPhase.Partial)
+		{
+			dotKey = textKey = "OAWarning";
+			text = view.EndReason switch
+			{
+				GenerationEndReason.TimedOut => "未完成 · 超时",
+				GenerationEndReason.Stalled => "未完成 · 无进展",
+				GenerationEndReason.UserCancelled => "未完成 · 已停止",
+				GenerationEndReason.Repetition => "未完成 · 重复输出",
+				GenerationEndReason.ContextLimit or GenerationEndReason.OutputLimit or GenerationEndReason.LengthLimitUnknown => "未完成 · 长度限制",
+				_ => "未完成 · 已中断"
+			};
+			if (view.IsClipboardCurrent) text += " · 已复制";
+		}
+		else if (view.DeliveryPending)
 		{
 			dotKey = "OAAccent";
 			text = "正在写入…";
@@ -530,7 +544,7 @@ public sealed partial class AnswerWindow : Window
 	private void UpdateActionButtons(AnswerView view)
 	{
 		bool busy = view.Phase == AnswerPhase.Running;
-		bool ready = view.Phase == AnswerPhase.Complete;
+		bool ready = view.Phase is AnswerPhase.Complete or AnswerPhase.Partial;
 		bool failed = view.Phase == AnswerPhase.Failed;
 		bool needsCross = workflow.RequiresCrossTargetConfirmation(out _, out var target, out _);
 
@@ -929,7 +943,7 @@ public sealed partial class AnswerWindow : Window
 		var view = workflow.View;
 		var items = new List<CommandMenuItem>();
 
-		if (view.Phase == AnswerPhase.Complete)
+		if (view.Phase is AnswerPhase.Complete or AnswerPhase.Partial)
 			items.Add(new CommandMenuItem("复制原文", OnClick: () =>
 			{
 				if (workflow.View.RequestId == view.RequestId && CopyText(view.Text))
@@ -1041,7 +1055,7 @@ public sealed partial class AnswerWindow : Window
 			}
 			return;
 		}
-		if (view.Phase == AnswerPhase.Complete)
+		if (view.Phase is AnswerPhase.Complete or AnswerPhase.Partial)
 		{
 			if (selection.Length > 0)
 			{
@@ -1098,7 +1112,7 @@ public sealed partial class AnswerWindow : Window
 				e.Handled = true;
 			}
 		}
-		else if (e.Key == Key.C && e.KeyModifiers == KeyModifiers.Control && workflow.View.Phase == AnswerPhase.Complete)
+		else if (e.Key == Key.C && e.KeyModifiers == KeyModifiers.Control && workflow.View.Phase is AnswerPhase.Complete or AnswerPhase.Partial)
 		{
 			if (selection.Length > 0)
 			{

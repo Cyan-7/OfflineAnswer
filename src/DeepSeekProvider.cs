@@ -145,25 +145,34 @@ internal sealed class DeepSeekProvider : IStreamingAnswerProvider
 		});
 
 		await emit(new AnswerChunk(Stage: "连接中")).ConfigureAwait(false);
-		using var response = await SendAsync(request, token).ConfigureAwait(false);
-		using var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
-		var result = await SseChatStream.ReadAsync(
-			stream,
-			emit,
-			token).ConfigureAwait(false);
-
-		switch (result.Status)
+		using var monitor = new GenerationMonitor(token);
+		try
 		{
-			case SseFinishStatus.Stop:
-				if (string.IsNullOrWhiteSpace(result.Content))
-					throw new AnswerUnavailableException("模型未返回有效答案，请重试。");
-				break;
-			case SseFinishStatus.Length:
-				throw new AnswerUnavailableException("回答已截断，请缩小题目范围后重试。");
-			case SseFinishStatus.OtherReason:
-				throw new AnswerUnavailableException("回答未完成，请调整题目后重试。");
-			default:
-				throw new AnswerUnavailableException("连接中断，回答未完成，请重试。");
+			using var response = await SendAsync(request, monitor.Token).ConfigureAwait(false);
+			using var stream = await response.Content.ReadAsStreamAsync(monitor.Token).ConfigureAwait(false);
+			var result = await SseChatStream.ReadAsync(
+				stream,
+				emit,
+				monitor.Token, monitor: monitor).ConfigureAwait(false);
+
+			switch (result.Status)
+			{
+				case SseFinishStatus.Stop:
+					if (string.IsNullOrWhiteSpace(result.Content))
+						throw new GenerationInterrupted(GenerationEndReason.EmptyResponse);
+					break;
+				case SseFinishStatus.Length:
+					throw new GenerationInterrupted(GenerationEndReason.LengthLimitUnknown);
+				case SseFinishStatus.OtherReason:
+					throw new AnswerUnavailableException("回答未完成，请调整题目后重试。");
+				default:
+					throw new AnswerUnavailableException("连接中断，回答未完成，请重试。");
+			}
+		}
+		catch (Exception ex) when (monitor.Token.IsCancellationRequested && !token.IsCancellationRequested &&
+			ex is OperationCanceledException or IOException or HttpRequestException)
+		{
+			throw new GenerationInterrupted(GenerationEndReason.Stalled);
 		}
 	}
 

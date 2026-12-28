@@ -5,8 +5,8 @@ internal sealed record PlanCandidate(InferencePlan Plan, string Machine, GpuProb
 	private string Device => Gpu is null ? "cpu" :
 		$"{Gpu.Name}|{Gpu.VendorId}|{Gpu.DeviceId}|{Gpu.Driver}|{Gpu.TotalVramMiB}";
 	private string Key(string suffix) => RuntimeProfileStore.Hash($"{Machine}|{Device}|{suffix}");
-	internal string Stats(bool image) =>
-		Key($"{Plan.Tier}|{Plan.DecodeThreads}|{Plan.BatchThreads}|{Plan.CacheK}|{Plan.CacheV}|{Plan.EffectiveContextSize}|{Plan.OffloadMmproj}|{(Plan.GpuLayers == "auto" ? Plan.FitTargetMiB / 512 : 0)}|{image}");
+	internal string BackendKey => Key($"decode|{Plan.Tier}|{Plan.GpuLayers}|{Plan.DecodeThreads}|{Plan.BatchThreads}|{Plan.CacheK}|{Plan.CacheV}|{Plan.FlashAttn}|{Plan.EffectiveContextSize}");
+	internal string Stats(bool image) => Key($"scene|{BackendKey}|{image}|{image && Plan.OffloadMmproj}");
 
 	internal string Fault(EngineFault fault, bool image) => fault switch
 	{
@@ -17,7 +17,7 @@ internal sealed record PlanCandidate(InferencePlan Plan, string Machine, GpuProb
 
 	internal IEnumerable<string> Risks(bool image)
 	{
-		if (!Plan.UseGpu) yield break;
+		if (!Plan.UseGpu) { yield return Fault(EngineFault.Unknown, image); yield break; }
 		yield return Fault(EngineFault.Device, image);
 		if (Plan.FlashAttn != "off") yield return Fault(EngineFault.FlashAttention, image);
 		yield return Fault(EngineFault.Unknown, image);
@@ -29,7 +29,7 @@ internal static class InferencePlanner
 	internal static List<PlanCandidate> Candidates(IReadOnlyList<GpuProbe> devices, bool hasVulkan,
 		CpuTopology cpu, int threads, bool removable, long ram, long weights, long projector,
 		int context, string mode, string machine, bool image, RuntimeProfileStore profiles, DateTimeOffset now,
-		string modelFile = "")
+		string modelFile = "", Action<PlanCandidate, string>? explain = null)
 	{
 		// The smaller bundled model needs more reasoning headroom to finish
 		// multi-step tasks. Never infer a question's difficulty from its wording.
@@ -53,7 +53,11 @@ internal static class InferencePlanner
 		foreach (var gpu in devices.OrderByDescending(g => g.IsDiscrete).ThenByDescending(g => g.SafeVramMiB))
 		{
 			var primary = HardwareProfile.PlanFor(gpu, hasVulkan, removable, ram, weights, context, mode, projector);
-			if (!primary.UseGpu) continue;
+			if (!primary.UseGpu)
+			{
+				explain?.Invoke(Make(primary, gpu), hasVulkan ? "memory_guard" : "no_vulkan");
+				continue;
+			}
 			if (primary.Tier == AccelerationTier.HighVram) candidates.Add(Make(primary, gpu));
 			var reduced = primary with
 			{
@@ -62,8 +66,6 @@ internal static class InferencePlanner
 				OffloadMmproj = false, LazyMmproj = true, Summary = $"{gpu.Name} · Vulkan (省显存)"
 			};
 			var standard = Make(reduced, gpu);
-			if (!gpu.IsDiscrete && mode == "auto" && PreferCpu(profiles.History(standard.Stats(image), now),
-				profiles.History(cpuPlan.Stats(image), now), now)) continue;
 			candidates.Add(standard);
 			// Quantized V forces FA on even in auto mode in the bundled engine.
 			candidates.Add(Make(reduced with
@@ -73,38 +75,70 @@ internal static class InferencePlanner
 			}, gpu));
 		}
 
-		// Give other capable devices a chance before retrying a less capable
-		// tier on the first one. Never compare single cold starts as benchmarks.
-		if (devices.Count > 1)
-		{
-			double EstablishedRate(PlanCandidate c)
+		// Evaluate only on natural loads. Never synthesize traffic or start a second model to benchmark it.
+		if (mode == "auto")
+			candidates.RemoveAll(c =>
 			{
-				var run = profiles.History(c.Stats(image), now);
-				return run.ValidSamples >= 3 ? run.GenTps : 0;
-			}
-			candidates = candidates.OrderBy(c => c.Plan.Tier switch
-			{
-				AccelerationTier.HighVram => 0,
-				AccelerationTier.ConstrainedVram => 1,
-				_ => 2
-			}).ThenByDescending(EstablishedRate).ToList();
-		}
+				if (!c.Risks(image).Any(k => profiles.Blocked(k, c.AvailableMiB, now))) return false;
+				explain?.Invoke(c, "cooldown");
+				return true;
+			});
+		PerformanceHistory Read(PlanCandidate c) => profiles.History(c, image, now);
+		var ordered = candidates.OrderBy(c => c.Plan.Tier switch
+			{ AccelerationTier.HighVram => 0, AccelerationTier.ConstrainedVram => 1, _ => 2 }).ToList();
 		if (mode == "auto")
 		{
-			candidates.RemoveAll(c => c.Risks(image).Any(k => profiles.Blocked(k, c.AvailableMiB, now)));
-			candidates.Add(cpuPlan);
+			// Compare each physical device's safest primary plan, never its own fallback tiers.
+			if (ordered.Count > 1 && Slow(Read(ordered[0]), now))
+			{
+				var incumbent = Read(ordered[0]);
+				var alternatives = ordered.DistinctBy(c => c.Gpu?.Device).Skip(1)
+					.Select(c => (Plan: c, Stats: Read(c))).Where(x => !RecentStall(x.Stats, now)).ToArray();
+				var alternative = alternatives.FirstOrDefault(x => x.Stats.ValidSamples == 0 && x.Stats.PromptSamples < 2).Plan
+					?? alternatives.Where(x => Faster(x.Stats, incumbent)).OrderByDescending(x => x.Stats.GenTps)
+						.Select(x => x.Plan).FirstOrDefault();
+				if (alternative != null)
+				{
+					ordered.Remove(alternative);
+					ordered.Insert(0, alternative);
+					explain?.Invoke(alternative, "alternative_gpu");
+				}
+			}
+			var first = ordered.FirstOrDefault();
+			bool explore = first?.Gpu is { IsDiscrete: false } &&
+				!profiles.Blocked(cpuPlan.Fault(EngineFault.Unknown, image), cpuPlan.AvailableMiB, now) &&
+				PreferCpu(Read(first), Read(cpuPlan), now);
+			ordered.Insert(explore ? 0 : ordered.Count, cpuPlan);
+			explain?.Invoke(cpuPlan, explore ? "slow_igpu_or_stall" : "fallback");
 		}
-		return candidates;
+		return ordered;
 	}
 
-	// Compare the same model and modality on natural reloads. Don't launch a
-	// second model or send synthetic prompts while the user is waiting.
+	private static bool RecentStall(PerformanceHistory h, DateTimeOffset now) =>
+		h.LastStall > h.LastValid && now - h.LastStall < TimeSpan.FromHours(1);
+
+	private static bool Slow(PerformanceHistory h, DateTimeOffset now) => RecentStall(h, now) ||
+		(h.ValidSamples >= 1 && h.GenTps > 0 && now - h.LastValid < TimeSpan.FromDays(7) &&
+			(h.GenTps < 6 || h.ValidSamples >= 3 && h.GenTps < 10)) ||
+		(h.PromptSamples >= 2 && h.PromptTps is > 0 and < 12 && now - h.LastPrompt < TimeSpan.FromDays(7));
+
+	private static bool Faster(PerformanceHistory challenger, PerformanceHistory current)
+	{
+		if (challenger.ValidSamples > 0 && current.ValidSamples > 0)
+			return challenger.GenTps > current.GenTps * 1.15 &&
+				(current.PromptSamples < 2 || challenger.PromptSamples < 2 || challenger.PromptTps >= current.PromptTps * .9);
+		return challenger.PromptSamples >= 2 && current.PromptSamples >= 2 && challenger.PromptTps > current.PromptTps * 1.15;
+	}
+
 	internal static bool PreferCpu(PerformanceHistory gpu, PerformanceHistory cpu, DateTimeOffset now)
 	{
-		if (gpu.ValidSamples < 3 || gpu.GenTps <= 0 || now - gpu.LastValid >= TimeSpan.FromDays(7)) return false;
-		if (cpu.ValidSamples < 3) return gpu.GenTps < 10 && now - gpu.LastValid < TimeSpan.FromDays(1);
-		return cpu.GenTps > gpu.GenTps * 1.15 &&
-			(cpu.FirstAnswerMs <= gpu.FirstAnswerMs * 1.1 || gpu.FirstAnswerMs == 0);
+		if (RecentStall(cpu, now) || !Slow(gpu, now)) return false;
+		if (RecentStall(gpu, now)) return true;
+		if (cpu.ValidSamples > 0 && gpu.ValidSamples > 0 || cpu.PromptSamples >= 2 && gpu.PromptSamples >= 2)
+			return Faster(cpu, gpu);
+		// Allow a trial to collect comparable evidence, but do not get stuck on short answers.
+		return now - (gpu.LastValid > gpu.LastPrompt ? gpu.LastValid : gpu.LastPrompt) < TimeSpan.FromDays(1) &&
+			(cpu.Completed < 3 || now - cpu.Updated >= TimeSpan.FromHours(1));
 	}
 
 	internal static EngineFault Classify(string diagnostic)

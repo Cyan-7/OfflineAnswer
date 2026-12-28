@@ -30,6 +30,8 @@ internal sealed class AppController : IDisposable
 	private string? unreadAlert;
 	private StagedUpdate? pendingUpdate;
 	private bool applyingUpdate;
+	private readonly VisionPreference visionPreference = new();
+	private readonly RuntimeProfileStore profiles = new(AppLog.RuntimeDirectory);
 	private bool recording;
 	private bool capturing;
 	private bool busy;
@@ -201,7 +203,7 @@ internal sealed class AppController : IDisposable
 			config.OnlineModel,
 			config.OnlineVision,
 			config.AllowLocalHttp)
-		: new LocalProvider(new LocalModel(AppLog.RuntimeDirectory, config, indexService));
+		: new LocalProvider(new LocalModel(AppLog.RuntimeDirectory, config, indexService) { Profiles = profiles, Preference = visionPreference });
 
 	private static bool SupportsScreenshots(AppSettings config) =>
 		config.OnlineMode
@@ -540,7 +542,9 @@ internal sealed class AppController : IDisposable
 		SetUnreadAlert(null);
 		trayMenu?.UpdateStatus("正在答题");
 		using var timeout = CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token);
-		timeout.CancelAfter(TimeSpan.FromMinutes(settings.OnlineMode ? 2 : 12));
+		using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(settings.OnlineMode ? 2 : 12));
+		using var deadlineRegistration = deadline.Token.Register(timeout.Cancel);
+		GenerationMonitor.Deadline.Value = deadline.Token;
 		bool failed = false;
 		try
 		{
@@ -552,32 +556,35 @@ internal sealed class AppController : IDisposable
 		catch (OperationCanceledException)
 		{
 			failed = true;
-			workflow.Fail(timeout.IsCancellationRequested ? "本次请求超时，请稍后重试。" : "已取消。");
+			if (workflow.View.EndReason == null) workflow.Fail(timeout.IsCancellationRequested ? "本次请求超时，请稍后重试。" : "已取消。");
 		}
 		catch (AnswerUnavailableException error)
 		{
 			failed = true;
-			workflow.Fail(error.Message);
+			if (workflow.View.EndReason == null) workflow.Fail(error.Message);
 			AppLog.Failure("answer_unavailable", error);
 		}
 		catch (Exception ex)
 		{
 			failed = true;
-			workflow.Fail(ex is InvalidOperationException && ex.Message.StartsWith("所选文字超过")
+			if (workflow.View.EndReason == null) workflow.Fail(ex is InvalidOperationException && ex.Message.StartsWith("所选文字超过")
 				? ex.Message
 				: fallbackError);
 			AppLog.Failure("workflow_failed", ex);
 		}
 		finally
 		{
+			GenerationMonitor.Deadline.Value = default;
 			var view = workflow.View;
 			bool windowVisible = answerWindow?.IsVisible == true;
 			AppLog.Event("workflow", new { online, elapsedMs = workflowTime.ElapsedMilliseconds, failed,
-				timeout = timeout.IsCancellationRequested && !shutdown.IsCancellationRequested, view.Phase, view.Delivery });
+				timeout = timeout.IsCancellationRequested && !shutdown.IsCancellationRequested, view.Phase, view.Delivery, view.EndReason });
 			AppLog.Request.Value = null;
 			if (!windowVisible)
 			{
-				if (failed || view.Phase == AnswerPhase.Failed)
+				if (view.Phase == AnswerPhase.Partial)
+					SetUnreadAlert("回答未完成");
+				else if (failed || view.Phase == AnswerPhase.Failed)
 					SetUnreadAlert("答题失败");
 				else if (view.Phase == AnswerPhase.Complete && view.Delivery == ClipboardWrite.Changed)
 					SetUnreadAlert("未复制 · 剪贴板已更新");
@@ -598,7 +605,9 @@ internal sealed class AppController : IDisposable
 		{
 			if (disposed || beadWindow == null) return;
 			var view = workflow.View;
-			if (failed || view.Phase == AnswerPhase.Failed)
+			if (view.Phase == AnswerPhase.Partial)
+				beadWindow.SetState(BeadState.Warning);
+			else if (failed || view.Phase == AnswerPhase.Failed)
 				beadWindow.SetState(BeadState.Error);
 			else if (view.Phase == AnswerPhase.Complete && view.Delivery == ClipboardWrite.Written)
 				beadWindow.SetState(BeadState.Completed);

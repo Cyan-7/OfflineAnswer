@@ -5,10 +5,11 @@ namespace OfflineAnswer;
 // Kept for one request only. No prompts, generated text or reasoning in the tuning store.
 internal sealed record InferenceMetrics
 {
-	internal int PromptTokens, CachedTokens, EvaluatedTokens, GeneratedTokens, ThinkingChars;
+	internal int PromptTokens, CachedTokens, EvaluatedTokens, GeneratedTokens, ThinkingChars, AnswerChars;
 	internal double PromptTps, GenTps, TotalMs;
-	internal double? FirstTokenMs, FirstAnswerMs;
-	internal bool Retried;
+	internal double? FirstTokenMs, FirstAnswerMs, RequestFirstMs;
+	internal bool Retried, ColdStart;
+	internal int? OffloadedLayers;
 
 	internal void ReadTimings(JsonElement root)
 	{
@@ -35,11 +36,16 @@ internal sealed record InferenceMetrics
 
 internal sealed record PerformanceHistory
 {
+	public int? OffloadedLayers { get; init; }
 	public int Completed { get; init; }
 	public int ValidSamples { get; init; }
 	public int Retries { get; init; }
 	public double GenTps { get; init; }
 	public double PromptTps { get; init; }
+	public int PromptSamples { get; init; }
+	public DateTimeOffset LastPrompt { get; init; }
+	public DateTimeOffset LastStall { get; init; }
+	public double ExperienceFirstMs { get; init; }
 	public double FirstAnswerMs { get; init; }
 	public double TotalMs { get; init; }
 	public int Budget { get; init; }
@@ -49,18 +55,20 @@ internal sealed record PerformanceHistory
 	public DateTimeOffset LastValid { get; init; }
 
 	internal bool IsSane => Completed is >= 0 and <= 10000000 && ValidSamples >= 0 && ValidSamples <= Completed &&
+		PromptSamples >= 0 && PromptSamples <= Completed && ExperienceFirstMs is >= 0 and <= 3600000 &&
 		Retries >= 0 && Retries <= Completed && GenTps is >= 0 and <= 10000 && PromptTps is >= 0 and <= 1000000 &&
 		Budget is >= 0 and <= 1024 && Trend is >= -5 and <= 5 && TotalMs is >= 0 and <= 3600000 && FirstAnswerMs is >= 0 and <= 3600000;
 }
 
 internal static class AdaptivePolicy
 {
-	// Keep headroom for verification, especially for OCR and multi-part tasks.
-	private static int Floor(InferencePlan plan, bool image) => Math.Max(plan.QualityFloor, image ? 384 : 256);
+	// Screenshots already pay a visual prefill cost. Generate the requested
+	// steps in the public answer instead of spending a second budget in private.
+	internal static int Floor(InferencePlan plan, bool image) => image ? 0 : Math.Max(plan.QualityFloor, 256);
 	internal static int Budget(InferencePlan plan, bool image, PerformanceHistory history)
 	{
 		int limit = LocalInference.ReasoningLimit(plan.EffectiveContextSize);
-		if (plan.EffectiveContextSize < 2048) return 0;
+		if (image || plan.EffectiveContextSize < 2048) return 0;
 		int initial = plan.Tier switch
 		{
 			AccelerationTier.HighVram => limit,
@@ -81,12 +89,15 @@ internal static class AdaptivePolicy
 		{
 			Completed = old.Completed + 1, Updated = now, Budget = budget,
 			Retries = old.Retries + (sample.Retried ? 1 : 0),
-			FirstAnswerMs = sample.FirstAnswerMs is double first ? Blend(old.FirstAnswerMs, first) : old.FirstAnswerMs,
+			ExperienceFirstMs = (sample.RequestFirstMs ?? sample.FirstAnswerMs) is double first ? Blend(old.ExperienceFirstMs, first) : old.ExperienceFirstMs,
 			TotalMs = Blend(old.TotalMs, sample.TotalMs)
 		};
-		if (sample.Retried) return result with { Trend = 0 };
-		if (sample.EvaluatedTokens >= 64 && sample.PromptTps is > 0 and <= 1000000)
-			result = result with { PromptTps = Blend(old.PromptTps, sample.PromptTps) };
+		if (sample.Retried) return result;
+		if (!sample.ColdStart && sample.FirstAnswerMs is > 0 and double latency)
+			result = result with { FirstAnswerMs = Blend(old.FirstAnswerMs, latency) };
+		if (!sample.ColdStart && sample.EvaluatedTokens >= 64 && sample.PromptTps is > 0 and <= 1000000)
+			result = result with { PromptTps = Blend(old.PromptTps, sample.PromptTps),
+				PromptSamples = old.PromptSamples + 1, LastPrompt = now };
 		if (sample.GeneratedTokens < 32 || sample.GenTps is not (> 0 and <= 10000)) return result;
 		// Bound isolated cold-start spikes. Let sustained shifts move the estimate.
 		double rate = old.GenTps > 0 ? Math.Clamp(sample.GenTps, old.GenTps * .4, old.GenTps * 2) : sample.GenTps;
@@ -94,7 +105,7 @@ internal static class AdaptivePolicy
 		result = result with { ValidSamples = old.ValidSamples + 1, GenTps = speed, LastValid = now };
 		if (budget == 0) return result;
 		int limit = LocalInference.ReasoningLimit(plan.EffectiveContextSize);
-		int target = Math.Clamp((int)Math.Round(speed * (image ? 16 : 12)), Math.Min(Floor(plan, image), limit), limit);
+		int target = Math.Clamp((int)Math.Round(speed * 12), Math.Min(Floor(plan, image), limit), limit);
 		// A long prefill is not evidence of slow token generation. Only shrink
 		// thinking when it actually consumes time or decode is persistently slow.
 		double thinkingMs = Math.Max(0, (sample.FirstAnswerMs ?? 0) - (sample.FirstTokenMs ?? 0));

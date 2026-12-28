@@ -25,7 +25,7 @@ internal static class SseChatStream
 		Stream stream,
 		Func<AnswerChunk, ValueTask>? emit,
 		CancellationToken token,
-		long requestStart = 0, InferenceMetrics? measurement = null)
+		long requestStart = 0, InferenceMetrics? measurement = null, GenerationMonitor? monitor = null)
 	{
 		using var reader = new StreamReader(stream);
 		var buffer = new StringBuilder();
@@ -71,8 +71,9 @@ internal static class SseChatStream
 				if (delta.TryGetProperty("reasoning_content", out var reasoning)
 					&& reasoning.ValueKind == JsonValueKind.String && reasoning.GetString() is { Length: > 0 } thought)
 				{
+					monitor?.Progress(thought);
 					metrics.ThinkingChars += thought.Length;
-					metrics.FirstTokenMs ??= Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+					if (!string.IsNullOrWhiteSpace(thought)) metrics.FirstTokenMs ??= Stopwatch.GetElapsedTime(started).TotalMilliseconds;
 					if (!thinkingNotified && emit != null)
 						await emit(new AnswerChunk(Stage: "思考中")).ConfigureAwait(false);
 					thinkingNotified = true;
@@ -83,10 +84,12 @@ internal static class SseChatStream
 				{
 					if (!string.IsNullOrWhiteSpace(part))
 					{
+						monitor?.Progress(part);
 						metrics.FirstAnswerMs ??= Stopwatch.GetElapsedTime(started).TotalMilliseconds;
 						metrics.FirstTokenMs ??= metrics.FirstAnswerMs;
 					}
 					buffer.Append(part);
+					metrics.AnswerChars = buffer.Length;
 					if (emit != null)
 					{
 						if (!generatingNotified)
@@ -99,6 +102,8 @@ internal static class SseChatStream
 							await emit(new AnswerChunk(Delta: part)).ConfigureAwait(false);
 						}
 					}
+					if (monitor?.Repeats(buffer) == true)
+						throw new GenerationInterrupted(GenerationEndReason.Repetition);
 				}
 			}
 		}

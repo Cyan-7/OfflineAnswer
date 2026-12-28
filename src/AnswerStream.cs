@@ -31,11 +31,10 @@ internal static class AnswerStream
 		});
 		try
 		{
-			await foreach (var chunk in channel.Reader.ReadAllAsync(token).ConfigureAwait(false))
-			{
-				token.ThrowIfCancellationRequested();
+			// Cancellation stops the writer. Drain already accepted chunks before reporting its error.
+			await foreach (var chunk in channel.Reader.ReadAllAsync().ConfigureAwait(false))
 				yield return chunk;
-			}
+			token.ThrowIfCancellationRequested();
 		}
 		finally
 		{

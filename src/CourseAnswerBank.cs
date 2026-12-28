@@ -30,6 +30,8 @@ internal sealed partial class CourseAnswerBank
         }
     }
 
+    internal bool Available => answers.Count > 0;
+
     internal string? Find(string question) => answers.GetValueOrDefault(Normalize(question));
 
     private static string Normalize(string question)

@@ -12,9 +12,49 @@ internal static class PopupTests
 	[DllImport("user32.dll")]
 	private static extern bool IsWindow(nint hwnd);
 
+	private static void CheckPartialWindow()
+	{
+		using var fixture = new Fixture { Input = new(new("question"), 1, 0) };
+		using var provider = new StreamFixture(GenerationEndReason.TimedOut);
+		var workflow = new AnswerWorkflow(fixture, provider, fixture, () => 0);
+		var picker = new ModelPicker(() => new(), () => false, _ => null, (_, _) => { });
+		var window = new AnswerWindow(workflow, picker, onRetry: _ => { })
+		{
+			Position = new PixelPoint(-30000, -30000), ShowActivated = false, ShowInTaskbar = false
+		};
+		try
+		{
+			var task = workflow.RunAsync(HotkeyBinding.Parse("Ctrl+L")!, _ => { }, default);
+			using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+			while (!task.IsCompleted)
+			{
+				deadline.Token.ThrowIfCancellationRequested();
+				Dispatcher.UIThread.RunJobs();
+				Thread.Sleep(1);
+			}
+			task.GetAwaiter().GetResult();
+			window.Show();
+			foreach (var theme in new[] { Avalonia.Styling.ThemeVariant.Light, Avalonia.Styling.ThemeVariant.Dark })
+			{
+				window.RequestedThemeVariant = theme;
+				window.UpdateHint();
+				Dispatcher.UIThread.RunJobs();
+				var status = window.FindControl<TextBlock>("StatusText")!;
+				var primary = window.FindControl<Button>("PrimaryAction")!;
+				if (status.Text != "未完成 · 超时" || !status.IsEffectivelyVisible ||
+					primary.Content?.ToString() != "复制答案" || !primary.IsEnabled ||
+					!window.FindControl<Button>("MoreButton")!.IsVisible || fixture.Writes != 0 || workflow.View.CopyAnswer != "ans")
+					throw new Exception("Partial footer, copy button, or retry menu unavailable");
+			}
+			Console.WriteLine("Partial answer window passed in light and dark themes.");
+		}
+		finally { window.DisposeWindow(); }
+	}
+
 	internal static void Run()
 	{
 		AppBuilder.Configure<App>().UsePlatformDetect().SetupWithoutStarting();
+		CheckPartialWindow();
 		var owner = new Window
 		{
 			Position = new PixelPoint(-30000, -30000), Width = 400, Height = 320,

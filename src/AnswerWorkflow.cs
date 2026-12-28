@@ -47,7 +47,7 @@ internal interface IAnswerDestination
 	Task<ClipboardWrite> DeliverAsync(CapturedQuestion question, string answer, TimeSpan generationTime, CancellationToken token);
 }
 
-internal enum AnswerPhase { Idle, Running, Complete, Failed }
+internal enum AnswerPhase { Idle, Running, Complete, Partial, Failed }
 
 internal sealed record AnswerView(
 	AnswerPhase Phase = AnswerPhase.Idle,
@@ -67,7 +67,8 @@ internal sealed record AnswerView(
 	int HistoryIndex = -1,
 	int HistoryCount = 0,
 	int HistoryImageCount = 0,
-	AnswerPresentation? Presentation = null)
+	AnswerPresentation? Presentation = null,
+	GenerationEndReason? EndReason = null)
 {
 	internal string CopyAnswer => Presentation?.Plain ?? Text;
 }
@@ -90,6 +91,7 @@ internal sealed class AnswerWorkflow(
 		internal bool HasImage { get; init; }
 		internal required ProviderDescriptor Origin { get; set; }
 		internal required string Text { get; set; }
+		internal GenerationEndReason? EndReason { get; set; }
 		internal AnswerPresentation? Presentation { get; set; }
 		internal ClipboardWrite? Delivery { get; set; }
 		internal uint? DeliveredClipboardVersion { get; set; }
@@ -231,7 +233,11 @@ internal sealed class AnswerWorkflow(
 			removed.DeliveryCts?.Cancel();
 			removed.ZeroImage();
 			if (ReferenceEquals(lastWrittenRecord, removed)) lastWrittenRecord = null;
-			if (ReferenceEquals(activeRecord, removed)) activeRecord = null;
+			if (ReferenceEquals(activeRecord, removed))
+			{
+				activeRecord = null;
+				activeRun?.Cancel();
+			}
 			history.RemoveAt(historyIndex);
 			historyIndex = Math.Min(historyIndex, history.Count - 1);
 		}
@@ -250,6 +256,7 @@ internal sealed class AnswerWorkflow(
 			record.DeliveryCts?.Cancel();
 			record.ZeroImage();
 		}
+		if (activeRecord != null) activeRun?.Cancel();
 		history.Clear();
 		historyIndex = -1;
 		activeRecord = null;
@@ -329,12 +336,13 @@ internal sealed class AnswerWorkflow(
 			Phase: phase,
 			Question: record.Captured.Content.Text,
 			Text: record.Text,
-			Presentation: phase == AnswerPhase.Complete ? record.Presentation : null,
+			Presentation: phase is AnswerPhase.Complete or AnswerPhase.Partial ? record.Presentation : null,
+			EndReason: record.EndReason,
 			Delivery: record.Delivery,
 			Streaming: false,
 			Stage: phase == AnswerPhase.Running ? liveStage : "",
 			ReferenceSource: record.ReferenceSource,
-			CanRetry: phase is AnswerPhase.Complete or AnswerPhase.Failed && (!record.HasImage || record.ImageCopy != null),
+			CanRetry: phase is AnswerPhase.Complete or AnswerPhase.Partial or AnswerPhase.Failed && (!record.HasImage || record.ImageCopy != null),
 			CanRecapture: phase == AnswerPhase.Failed && record.HasImage && record.ImageCopy == null,
 			HasImage: record.HasImage,
 			RequestId: record.RequestId,
@@ -443,12 +451,14 @@ internal sealed class AnswerWorkflow(
 			activeRecord = record;
 			await ExecuteRecordAsync(record, record.Captured, elapsed, runToken);
 		}
+		catch (OperationCanceledException) when (activeRecord == null && linked.IsCancellationRequested && !token.IsCancellationRequested) { }
 		catch (OperationCanceledException)
 		{
 			if (activeRecord is { Removed: false } current && current.Phase == AnswerPhase.Running)
 			{
 				current.Phase = AnswerPhase.Failed;
-				current.Text = "已取消。";
+				current.EndReason = GenerationMonitor.CancellationReason;
+				current.Text = GenerationInterrupted.MessageFor(current.EndReason.Value);
 				current.Delivery = null;
 				current.DeliveryPending = false;
 				PublishRecord(current);
@@ -460,6 +470,7 @@ internal sealed class AnswerWorkflow(
 			if (activeRecord is { Removed: false } current && current.Phase == AnswerPhase.Running)
 			{
 				current.Phase = AnswerPhase.Failed;
+				current.EndReason = GenerationInterrupted.Classify(ex);
 				current.Text = ex is AnswerUnavailableException ? ex.Message : "处理失败，请检查题目和模型后重试。";
 				current.Delivery = null;
 				current.DeliveryPending = false;
@@ -506,8 +517,15 @@ internal sealed class AnswerWorkflow(
 		var replay = record.Captured with { Content = question, ClipboardVersion = freshClipVersion };
 
 		using var linked = CancellationTokenSource.CreateLinkedTokenSource(token);
+		if (record.Phase == AnswerPhase.Partial)
+		{
+			// Keep the interrupted answer available even if its retry fails.
+			record = PushRecord(Guid.NewGuid(), replay, provider.Descriptor);
+			replay = record.Captured;
+		}
 		activeRun = linked;
 		activeRecord = record;
+		record.EndReason = null;
 		record.Origin = provider.Descriptor;
 		record.Delivery = null;
 		record.DeliveredClipboardVersion = null;
@@ -522,12 +540,14 @@ internal sealed class AnswerWorkflow(
 			onCaptured(replay.Window);
 			await ExecuteRecordAsync(record, replay, elapsed, runToken);
 		}
+		catch (OperationCanceledException) when (record.Removed) { }
 		catch (OperationCanceledException)
 		{
 			if (!record.Removed && record.Phase == AnswerPhase.Running)
 			{
 				record.Phase = AnswerPhase.Failed;
-				record.Text = "已取消。";
+				record.EndReason = GenerationMonitor.CancellationReason;
+				record.Text = GenerationInterrupted.MessageFor(record.EndReason.Value);
 				record.Delivery = null;
 				record.DeliveryPending = false;
 				PublishRecord(record);
@@ -539,6 +559,7 @@ internal sealed class AnswerWorkflow(
 			if (!record.Removed && record.Phase == AnswerPhase.Running)
 			{
 				record.Phase = AnswerPhase.Failed;
+				record.EndReason = GenerationInterrupted.Classify(ex);
 				record.Text = ex is AnswerUnavailableException ? ex.Message : "重试失败，请检查题目和模型后重试。";
 				record.Delivery = null;
 				record.DeliveryPending = false;
@@ -562,8 +583,8 @@ internal sealed class AnswerWorkflow(
 		byte[]? copy = null;
 		if (hasImage)
 		{
-			EvictOldImagesIfNeeded(captured.Content.Image.Length);
 			copy = captured.Content.Image.ToArray();
+			EvictOldImagesIfNeeded(copy.Length);
 		}
 		var record = new AnswerRecord
 		{
@@ -589,7 +610,31 @@ internal sealed class AnswerWorkflow(
 		return record;
 	}
 
-	private async Task ExecuteRecordAsync(
+	private async Task ExecuteRecordAsync(AnswerRecord record, CapturedQuestion captured, Stopwatch elapsed, CancellationToken token)
+	{
+		try
+		{
+			await GenerateAndDeliverAsync(record, captured, elapsed, token);
+		}
+		catch (Exception error) when (error is not OutOfMemoryException && !record.Removed &&
+			(error is not OperationCanceledException || GenerationMonitor.CancellationReason == GenerationEndReason.TimedOut) &&
+			record.Phase == AnswerPhase.Running && liveBuffer is { Length: > 0 } &&
+			!string.IsNullOrWhiteSpace(liveBuffer.ToString()))
+		{
+			// Do not reuse the cancelled generation token for saving a partial answer.
+			record.EndReason = GenerationInterrupted.Classify(error);
+			record.Text = liveBuffer.ToString();
+			record.Presentation = AnswerPresentation.Create(record.Text, captured.Content.Text);
+			record.Phase = AnswerPhase.Partial;
+			record.ReferenceSource = liveReference;
+			record.Delivery = null;
+			record.DeliveryPending = false;
+			if (historyIndex >= 0 && historyIndex < history.Count && history[historyIndex] == record)
+				PublishRecord(record);
+		}
+	}
+
+	private async Task GenerateAndDeliverAsync(
 		AnswerRecord record,
 		CapturedQuestion captured,
 		Stopwatch elapsed,
@@ -626,6 +671,7 @@ internal sealed class AnswerWorkflow(
 
 			await foreach (AnswerChunk chunk in streaming.StreamAsync(captured.Content, token).WithCancellation(token))
 			{
+				if (record.Removed) return;
 				bool stageChanged = false;
 				bool refChanged = false;
 				bool replaced = false;
@@ -699,6 +745,7 @@ internal sealed class AnswerWorkflow(
 		else
 		{
 			answer = await provider.AnswerAsync(captured.Content, token);
+			liveBuffer.Append(answer);
 		}
 
 		token.ThrowIfCancellationRequested();
@@ -711,6 +758,7 @@ internal sealed class AnswerWorkflow(
 		record.Presentation = presentation;
 		record.Text = answer;
 		record.Phase = AnswerPhase.Complete;
+		record.EndReason = GenerationEndReason.Completed;
 		record.ReferenceSource = liveReference;
 		record.Delivery = null;
 		record.DeliveryPending = !record.Removed;
@@ -739,9 +787,16 @@ internal sealed class AnswerWorkflow(
 			if (!showingTransientFailure && historyIndex >= 0 && historyIndex < history.Count && ReferenceEquals(history[historyIndex], record))
 				PublishRecord(record);
 		}
-		catch (OperationCanceledException) when (record.Removed)
+		catch (Exception error) when (error is not OutOfMemoryException)
 		{
-			// Record was cleared while delivery was in flight; silently skip updating any UI.
+			// A clipboard failure cannot turn a finished answer into a generation failure.
+			if (!record.Removed)
+			{
+				AppLog.Failure("delivery_interrupted", error);
+				record.DeliveryPending = false;
+				record.Delivery = ClipboardWrite.Busy;
+				if (historyIndex >= 0 && historyIndex < history.Count && history[historyIndex] == record) PublishRecord(record);
+			}
 		}
 		finally
 		{

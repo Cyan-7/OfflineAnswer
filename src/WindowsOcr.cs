@@ -62,8 +62,10 @@ internal static partial class WindowsOcr
 
 	internal static async Task<string> RecognizeImageAsync(ReadOnlyMemory<byte> imageBytes, CancellationToken cancellation)
 	{
-		var engine = CreateEngine()
-			?? throw new InvalidOperationException("Windows OCR 不可用，请检查系统语言包。");
+		cancellation.ThrowIfCancellationRequested();
+		if (imageBytes.IsEmpty || imageBytes.Length > AnswerWorkflow.MaxImageBytes) return "";
+		var engine = CreateEngine();
+		if (engine == null) return "";
 
 		using var stream = new InMemoryRandomAccessStream();
 		using (var writer = new DataWriter(stream.GetOutputStreamAt(0)))
@@ -74,6 +76,8 @@ internal static partial class WindowsOcr
 		}
 		stream.Seek(0);
 		var decoder = await BitmapDecoder.CreateAsync(stream).AsTask(cancellation).ConfigureAwait(false);
+		if (decoder.PixelWidth > OcrEngine.MaxImageDimension || decoder.PixelHeight > OcrEngine.MaxImageDimension ||
+			(long)decoder.PixelWidth * decoder.PixelHeight > 8_000_000) return "";
 		using var bitmap = await decoder.GetSoftwareBitmapAsync().AsTask(cancellation).ConfigureAwait(false);
 		var ocr = await engine.RecognizeAsync(bitmap).AsTask(cancellation).ConfigureAwait(false);
 

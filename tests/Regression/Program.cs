@@ -124,6 +124,12 @@ if (args is ["--format-smoke"])
 	return;
 }
 
+if (args is ["--image-quality", .. var images])
+{
+	await ImageQuality.RunAsync(images);
+	return;
+}
+
 if (args is ["--vision-smoke"])
 {
 	await AnswerTests.VisionSmokeAsync();
@@ -318,6 +324,44 @@ if (!updates.Contains("ans") || !updates.Contains("ANSWER") || live.View.Text !=
 	|| live.Mode != "在线 · DeepSeek")
 	throw new Exception("Stream replace failed");
 
+foreach (var end in new[] { GenerationEndReason.LengthLimitUnknown, GenerationEndReason.Repetition,
+	GenerationEndReason.Stalled, GenerationEndReason.TimedOut, GenerationEndReason.TransportInterrupted })
+{
+	var before = fake.Writes;
+	var interrupted = new AnswerWorkflow(fake, new StreamFixture(end), fake, () => 101) { PublishLiveText = false };
+	await interrupted.RunAsync(binding, _ => { }, default);
+	if (interrupted.View is not { Phase: AnswerPhase.Partial, Text: "ans", CanRetry: true } ||
+		interrupted.View.EndReason != end || fake.Writes != before) throw new Exception("Partial answer lost or auto-copied");
+	interrupted.MarkManualCopy(interrupted.View.RequestId);
+	if (!interrupted.View.IsClipboardCurrent) throw new Exception("Partial manual copy failed");
+	await interrupted.RerunCurrentAsync(_ => { }, default);
+	interrupted.NavigateHistory(-1);
+	if (interrupted.View.Phase != AnswerPhase.Partial || interrupted.View.HistoryCount != 2 || fake.Writes != before)
+		throw new Exception("Partial overwritten on retry");
+}
+using (var deadline = new CancellationTokenSource())
+{
+	GenerationMonitor.Deadline.Value = deadline.Token;
+	try
+	{
+		var timed = new AnswerWorkflow(fake, new StreamFixture(), fake);
+		timed.Changed += () => { if (timed.View.Streaming && timed.View.Text == "ans") deadline.Cancel(); };
+		int writes = fake.Writes;
+		await timed.RunAsync(binding, _ => { }, deadline.Token);
+		if (timed.View is not { Text: "ans", Phase: AnswerPhase.Partial, EndReason: GenerationEndReason.TimedOut } || fake.Writes != writes)
+			throw new Exception("Actual deadline did not preserve the partial response");
+	}
+	finally { GenerationMonitor.Deadline.Value = default; }
+}
+var cleared = new AnswerWorkflow(fake, new StreamFixture(), fake);
+cleared.Changed += () => { if (cleared.View.Streaming && cleared.View.Text == "ans") cleared.ClearAll(); };
+await cleared.RunAsync(binding, _ => { }, default);
+if (cleared.View != new AnswerView()) throw new Exception("Late stream repopulated cleared history");
+fake.AsyncDeliverHook = _ => throw new IOException("offline clipboard");
+await live.RunAsync(binding, _ => { }, default);
+fake.AsyncDeliverHook = null;
+if (live.View is not { Text: "ANSWER", Phase: AnswerPhase.Complete, Delivery: ClipboardWrite.Busy })
+	throw new Exception("Delivery failure lost the completed generation");
 using var stop = new CancellationTokenSource();
 fake.OnAnswer = stop.Cancel;
 try
@@ -751,7 +795,7 @@ sealed class NamedProvider(bool isOnline, string service, string endpoint, strin
 	public void Dispose() { }
 }
 
-sealed class StreamFixture : IStreamingAnswerProvider
+sealed class StreamFixture(GenerationEndReason? interrupted = null) : IStreamingAnswerProvider
 {
 	public string OnlineService => "DeepSeek";
 	public Task PrepareAsync(CancellationToken token) => Task.CompletedTask;
@@ -762,6 +806,7 @@ sealed class StreamFixture : IStreamingAnswerProvider
 		yield return new AnswerChunk(Delta: "ans", Stage: "生成中");
 		await Task.Yield();
 		token.ThrowIfCancellationRequested();
+		if (interrupted.HasValue) throw new GenerationInterrupted(interrupted.Value);
 		yield return new AnswerChunk(Delta: "wer");
 		yield return new AnswerChunk(ReplaceText: "ANSWER");
 	}
