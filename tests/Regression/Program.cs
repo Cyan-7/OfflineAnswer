@@ -8,6 +8,18 @@ using System.Drawing;
 using System.Text;
 using System.Text.Json;
 
+if (args is ["--retrieval-vision"])
+{
+    await RetrievalTests.Vision();
+    return;
+}
+
+if (args is ["--retrieval-audit", var file])
+{
+    await RetrievalTests.Audit(file);
+    return;
+}
+
 if (args is ["--config-smoke"])
 {
 	string path = Path.Combine(Path.GetTempPath(), $"offlineanswer-config-{Guid.NewGuid():N}.json");

@@ -101,7 +101,12 @@ foreach ($b in $batches) {
     }
 
     $dlUrl = "$BaseUrl/v1/logs/download?id=$([Uri]::EscapeDataString([string]$b.id))"
-    $rawText = (Invoke-WebRequest -TimeoutSec 20 -Headers $headers -Uri $dlUrl -UseBasicParsing).Content
+    $content = (Invoke-WebRequest -TimeoutSec 20 -Headers $headers -Uri $dlUrl -UseBasicParsing).Content
+    $rawText = if ($content -is [byte[]]) {
+        [System.Text.Encoding]::UTF8.GetString($content)
+    } else {
+        [string]$content
+    }
     [IO.File]::WriteAllText($target, $rawText, [System.Text.UTF8Encoding]::new($false))
     $downloaded++
 }

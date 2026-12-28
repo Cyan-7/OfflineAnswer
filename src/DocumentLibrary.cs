@@ -22,14 +22,15 @@ internal sealed class DocumentLibrary
     private readonly string runtime;
     private readonly Dictionary<string, Document> files = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, FailedFile> failures = new(StringComparer.OrdinalIgnoreCase);
-    private Snapshot snapshot = new([], new(), [], 0);
+    private Snapshot snapshot = new([], new(), [], 0, new());
     private LibraryStatus status = new(0, 0, 0, false);
 
     private sealed record Document(long Size, DateTime WriteTime, Passage[] Passages, string? CachePath = null);
     private sealed record FailedFile(long Size, DateTime WriteTime, DateTime RetryAfter);
-    internal sealed record Passage(string Source, string Text);
+    internal sealed record Passage(string Source, string Text, bool Quiz = false);
     private sealed record Posting(int DocId, int Freq);
-    private sealed record Snapshot(Passage[] Passages, Dictionary<string, Posting[]> Terms, int[] DocLengths, double AvgDocLength);
+    private sealed record Snapshot(Passage[] Passages, Dictionary<string, Posting[]> Terms, int[] DocLengths, double AvgDocLength,
+        Dictionary<string, List<(LibraryQuestions.Question Question, string Source)>> Questions);
 
     internal LibraryStatus Status => Volatile.Read(ref status);
 
@@ -178,6 +179,14 @@ internal sealed class DocumentLibrary
     private void PublishSnapshot()
     {
         Passage[] all = files.Values.SelectMany(document => document.Passages).ToArray();
+        // Index all exact candidates, including duplicates beyond the BM25 top-k.
+        var questions = new Dictionary<string, List<(LibraryQuestions.Question, string)>>(StringComparer.Ordinal);
+        foreach (var p in all.Where(p => p.Quiz))
+        {
+            if (LibraryQuestions.Parse(p.Text, document: true) is not { } question) continue;
+            if (!questions.TryGetValue(question.Stem, out var list)) questions[question.Stem] = list = [];
+            list.Add((question, p.Source));
+        }
         var docLengths = new int[all.Length];
         var postings = new Dictionary<string, List<Posting>>(StringComparer.Ordinal);
         long totalLength = 0;
@@ -203,7 +212,22 @@ internal sealed class DocumentLibrary
             all,
             postings.ToDictionary(p => p.Key, p => p.Value.ToArray(), StringComparer.Ordinal),
             docLengths,
-            avgLen));
+            avgLen, questions));
+    }
+
+    internal (string? Answer, string? Source, bool Conflict) Resolve(LibraryQuestions.Question query)
+    {
+        if (!Volatile.Read(ref snapshot).Questions.TryGetValue(query.Stem, out var matches)) return default;
+        string[] options = query.Contents;
+        string? answer = null, source = null;
+        foreach (var (candidate, origin) in matches)
+        {
+            if (!options.SequenceEqual(candidate.Contents)) continue;
+            if (answer != null && !LibraryQuestions.SameAnswer(answer, candidate.Answer!)) return (null, null, true);
+            answer = candidate.Answer;
+            source ??= origin;
+        }
+        return (answer, source, false);
     }
 
     internal Passage? Find(string question) => FindTop(question, 1).FirstOrDefault();
@@ -377,6 +401,15 @@ internal sealed class DocumentLibrary
         normalized = Regex.Replace(normalized, @"\n{3,}", "\n\n");
         if (normalized.Length == 0) yield break;
 
+        foreach (var (section, quiz) in LibraryQuestions.Sections(normalized))
+        {
+            if (quiz) yield return new(source, section, true);
+            else foreach (var piece in ChunkNotes(source, section)) yield return piece;
+        }
+    }
+
+    private static IEnumerable<Passage> ChunkNotes(string source, string normalized)
+    {
         int start = 0;
         while (start < normalized.Length)
         {

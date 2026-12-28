@@ -620,8 +620,6 @@ internal sealed class LocalModel(string root, AppSettings settings, LibraryIndex
 				matchKind = "skipped_len";
 				return ("", null);
 			}
-			// The bank checks the whole question including labels, numbers, and option order.
-			// For passages require the full OCR text as a contiguous literal, never just a keyword hit.
 			string query = recognized.ReplaceLineEndings("\n").Trim();
 			int budget = Math.Min(256, context / 2 - EstimateTokens(query) - 384);
 			ocrBudget = budget;
@@ -630,30 +628,10 @@ internal sealed class LocalModel(string root, AppSettings settings, LibraryIndex
 				matchKind = "skipped_budget";
 				return ("", null);
 			}
-			if (courseAnswers.Value.Find(query) is { Length: > 0 and <= 32 } key)
-			{
-				matchKind = "course_bank";
-				return FitReferenceToBudget([($"课程题库的候选答案为 {key}。", "课程题库")], budget);
-			}
-			if (query.Length < 12)
-			{
-				matchKind = "skipped_len";
-				return ("", null);
-			}
-			var passages = Library.FindTop(query, 3).Select(p => (p.Text, p.Source));
-			if (NetworkTextbook.IsNetworkQuestion(query))
-				passages = passages.Concat(network.Value.Find(query, 2).Select(p => (p.Text, $"教材 p.{p.Page}")));
-			else
-				passages = passages.Concat(knowledge.Value.Find(query).Select(p => (p.Notes, p.Title)));
-			foreach (var (text, source) in passages)
-			{
-				string normalized = text.ReplaceLineEndings("\n");
-				int index = normalized.IndexOf(query, StringComparison.Ordinal);
-				if (index < 0 || EstimateTokens(query) >= budget) continue;
-				matchKind = "passage";
-				return FitReferenceToBudget([(normalized[index..], source)], budget);
-			}
-			return ("", null);
+			var reference = Retrieve(query, budget, image: true);
+			if (reference.Source != null)
+				matchKind = reference.Source == "课程题库" ? "course_bank" : "library_passage";
+			return reference;
 		}
 		catch (Exception ex) when (ex is not OutOfMemoryException)
 		{
@@ -669,26 +647,93 @@ internal sealed class LocalModel(string root, AppSettings settings, LibraryIndex
 		}
 	}
 
-	private (string Text, string? Source) FindReference(string question, int context)
+	internal (string Text, string? Source) FindReference(string question, int context)
 	{
-		// Estimates limit optional sources only. They never reject or truncate a question.
 		int budget = Math.Min(context / 4, context / 2 - EstimateTokens(question) - 256);
-		if (budget < 80) return ("", null);
-		var candidates = new List<(string Text, string Source)>();
-		if (courseAnswers.Value.Find(question) is string answer)
-			candidates.Add(($"课程题库的候选答案为 {answer}。", "课程题库"));
-		if (NetworkTextbook.IsNetworkQuestion(question))
-		{
-			if (network.Value.Find(question, 1).FirstOrDefault() is { } entry)
-				candidates.Add((entry.Title + "：" + entry.Text, $"教材 p.{entry.Page}"));
-		}
-		else if (knowledge.Value.Find(question).FirstOrDefault() is { } card)
-			candidates.Add((card.Title + "：" + card.Notes, card.Title));
+		if (!retrievalEnabled || budget < 80) return ("", null);
+		return Retrieve(question.ReplaceLineEndings("\n").Trim(), budget, image: false);
+	}
 
-		if (candidates.Count == 0)
-			foreach (var p in indexService.Library.FindTop(question, 2))
-				candidates.Add((p.Source + "：" + p.Text, p.Source));
-		return FitReferenceToBudget(candidates, budget);
+	private (string Text, string? Source) Retrieve(string query, int budget, bool image)
+	{
+		string[] parts = LibraryQuestions.SplitQuery(query);
+		if (parts.Length == 0) return ("", null);
+		var extracts = new List<string>();
+		string? source = null;
+		foreach (string part in parts)
+		{
+			var question = LibraryQuestions.Parse(part, document: false);
+			if (question == null) return ("", null);
+			var hit = Library.Resolve(question);
+			if (hit.Conflict) return ("", null);
+			string? answer = hit.Answer;
+			string? origin = hit.Source;
+			if (courseAnswers.Value.Find(part) is string key)
+			{
+				// The packaged bank verifies the complete question including option order.
+				// Resolve its key against those options too, never expose its answer letters.
+				string? bank = LibraryQuestions.Parse(part, document: false, bankKey: key)?.Answer;
+				if (bank == null || answer != null && !LibraryQuestions.SameAnswer(answer, bank)) return ("", null);
+				answer = bank;
+				origin = "课程题库";
+			}
+			if (answer == null)
+			{
+				if (parts.Length > 1 || question.Options.Length > 0 || LibraryQuestions.LooksLikeQuiz(part))
+					return ("", null);
+				return FindNotes(part, budget, image);
+			}
+			string excerpt = LibraryQuestions.Format(question, answer, budget);
+			if (excerpt.Length == 0) return ("", null);
+			extracts.Add(parts.Length == 1 ? excerpt : $"第{extracts.Count + 1}道题（按原题顺序）{excerpt}");
+			source ??= origin;
+		}
+		string result = string.Join("\n\n", extracts);
+		return EstimateTokens(result) <= budget ? (result, source) : ("", null);
+	}
+
+	private (string Text, string? Source) FindNotes(string query, int budget, bool image)
+	{
+		// BM25 is for prose only. Never inject a quiz chunk, a neighboring question
+		// or a paragraph selected just because its keywords overlap the question.
+		string? Excerpt(string text)
+		{
+			foreach (string line in text.Split('\n', StringSplitOptions.TrimEntries))
+			{
+				if (!line.StartsWith(query, StringComparison.Ordinal) || line.Length <= query.Length) continue;
+				string rest = line[query.Length..].TrimStart();
+				if (rest.Length == 0) continue;
+				bool delimited = query[^1] is '？' or '?' or ':' or '：';
+				if (!delimited && rest[0] is not ('：' or ':')) continue;
+				int end = rest.IndexOfAny(['。', '！', '？', '；']);
+				if (end is 0 || end < 0 && text.Length >= 180) continue;
+				string fact = query + (end < 0 ? rest : rest[..(end + 1)]);
+				if (!LibraryQuestions.LooksLikeQuiz(fact) && EstimateTokens(fact) <= budget) return fact;
+			}
+			return null;
+		}
+
+		foreach (var p in Library.FindTop(query, 5))
+			if (query.Length >= 8 && !p.Quiz && Excerpt(p.Text) is string note) return (note, p.Source);
+		if (image)
+		{
+			if (query.Length < 12) return ("", null);
+			var passages = NetworkTextbook.IsNetworkQuestion(query)
+				? network.Value.Find(query, 2).Select(p => (p.Text, $"教材 p.{p.Page}"))
+				: knowledge.Value.Find(query).Select(p => (p.Notes, p.Title));
+			foreach (var (text, title) in passages)
+				if (Excerpt(text) is string note) return (note, title);
+			return ("", null);
+		}
+		// Built-in explanatory cards and textbook pages are independent of user answer keys.
+		if (NetworkTextbook.IsNetworkQuestion(query))
+		{
+			if (network.Value.Find(query, 1).FirstOrDefault() is { } entry)
+				return FitReferenceToBudget([(entry.Title + "：" + entry.Text, $"教材 p.{entry.Page}")], budget);
+		}
+		else if (knowledge.Value.Find(query).FirstOrDefault() is { } card)
+			return FitReferenceToBudget([(card.Title + "：" + card.Notes, card.Title)], budget);
+		return ("", null);
 	}
 
 	public void Dispose()

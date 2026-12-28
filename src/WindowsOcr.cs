@@ -81,10 +81,31 @@ internal static partial class WindowsOcr
 		using var bitmap = await decoder.GetSoftwareBitmapAsync().AsTask(cancellation).ConfigureAwait(false);
 		var ocr = await engine.RecognizeAsync(bitmap).AsTask(cancellation).ConfigureAwait(false);
 
-		var output = new StringBuilder();
-		foreach (var line in ocr.Lines)
+		// Windows sometimes returns the right half of a stem after all options.
+		// Rejoin fragments only when they share a baseline and are physically adjacent.
+		var fragments = ocr.Lines.Where(line => line.Words.Count > 0).Select(line =>
 		{
-			output.AppendLine(CjkSpaces().Replace(line.Text, string.Empty));
+			var bounds = line.Words.Select(w => w.BoundingRect).ToArray();
+			double top = bounds.Min(r => r.Top), bottom = bounds.Max(r => r.Bottom);
+			return (Text: line.Text, Left: bounds.Min(r => r.Left), Right: bounds.Max(r => r.Right),
+				Center: (top + bottom) / 2, Height: bottom - top);
+		}).OrderBy(f => f.Center).ToArray();
+		var output = new StringBuilder();
+		for (int i = 0; i < fragments.Length;)
+		{
+			var first = fragments[i];
+			int end = i + 1;
+			while (end < fragments.Length && fragments[end].Center - first.Center <
+				Math.Min(first.Height, fragments[end].Height) * 0.4) end++;
+			double right = double.NegativeInfinity;
+			foreach (var part in fragments[i..end].OrderBy(f => f.Left))
+			{
+				if (output.Length > 0)
+					output.Append(part.Left - right > 1.5 * part.Height ? '\n' : ' ');
+				output.Append(CjkSpaces().Replace(part.Text, ""));
+				right = part.Right;
+			}
+			i = end;
 		}
 		return output.ToString().Trim();
 	}

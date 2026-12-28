@@ -160,6 +160,8 @@ internal static class AnswerTests
 			async Task<bool> Hit(int context = 4096) =>
 				(await model.ScreenshotReferenceAsync(new byte[1], context, default)).Source != null;
 			if (await Hit(1024) || count != 0 || !await Hit() || count != 1) throw new Exception("OCR gating");
+			if (model.FindReference(original, 4096).Text != "参考答案内容：3")
+				throw new Exception("Course answer key was not resolved to option content");
 			foreach (string changed in new[] { original.Replace("12", "13"), original.Replace("A. 0\nB. A", "A. A\nB. 0"), "unavailable" })
 			{
 				query = changed;
@@ -182,9 +184,100 @@ internal static class AnswerTests
 		finally { dir.Delete(true); }
 	}
 
+	private static async Task CheckLibraryScreenshotRetrieval()
+	{
+		var libDir = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "oa-lib-ocr-" + Guid.NewGuid().ToString("N")));
+		var rtDir = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "oa-rt-ocr-" + Guid.NewGuid().ToString("N")));
+		try
+		{
+			File.WriteAllText(Path.Combine(libDir.FullName, "os.md"), """
+				# 操作系统试题
+
+				### 1. 设置当前目录的主要原因是（B）
+
+				- A. 节省主存空间
+				- B. 加快文件查找速度
+				- C. 节省辅存空间
+				- D. 便于打开文件
+
+				### 5. 下面有关选择进程调度算法的准则错误的是（C）
+
+				- A. 尽量提高处理器利用率
+				- B. 尽可能提高系统吞吐量
+				- C. 适当增长进程在就绪队列中的等待时间
+				- D. 尽快响应交互式用户的请求
+
+				### 10. 下列陈述中，正确的是（B）
+
+				- A. 磁盘是外部存储器，和输入/输出系统没有关系
+				- B. 对速度极慢或简单的外围设备可以不考虑设备的状态直接进行接收数据和发送数据
+				- C. 从输入/输出效率分析，DMA 方式效率最高
+				- D. 在程序查询方式、中断方式中需要组织 I/O 接口
+
+				### 14. 采用段式存储管理时，一个程序如何分段是在（B）决定的。
+
+				- A. 分配主存时
+				- B. 用户编程时
+				- C. 装作业时
+				- D. 程序执行时
+				""");
+
+			using var indexService = new LibraryIndexService(libDir.FullName, rtDir.FullName);
+			await indexService.Library.RefreshAsync(default);
+			string query = "";
+			using var model = new LocalModel(rtDir.FullName, new AppSettings { RetrievalEnabled = true }, indexService)
+			{
+				Recognize = (_, _) => Task.FromResult(query)
+			};
+
+			async Task<(string Text, string? Source)> Run(string ocr)
+			{
+				query = ocr;
+				return await model.ScreenshotReferenceAsync(new byte[1], 4096, default);
+			}
+
+			// 1. Blanked-answer OCR of Q1 -> should match os.md.
+			var q1 = await Run("1. 设置当前目录的主要原因是（ ）\nA. 节省主存空间\nB. 加快文件查找速度\nC. 节省辅存空间\nD. 便于打开文件");
+			if (q1.Source != "os.md" || q1.Text != "参考答案内容：加快文件查找速度")
+				throw new Exception($"Library screenshot OCR failed on Q1: {q1.Source}");
+
+			// 2. Generic stem Q10 with matching options -> should match; with unrelated options -> must not match.
+			const string partial = "10. 下列陈述中，正确的是（）\nA. 磁盘是外部存储器，和输入/输出系统没有关系\nB. 对速度极慢或简单的外围设备可以不考虑设备的状态直接进行接收数据和发送数据";
+			if ((await Run(partial)).Source != null) throw new Exception("Incomplete options accepted");
+			var q10Good = await Run(partial + "\nC. 从输入/输出效率分析，DMA 方式效率最高\nD. 在程序查询方式、中断方式中需要组织 I/O 接口");
+			if (q10Good.Source != "os.md")
+				throw new Exception($"Library screenshot OCR failed on generic Q10 with matching options: {q10Good.Source}");
+			var q10Bad = await Run("10. 下列陈述中，正确的是（）\nA. TCP 是面向连接的协议\nB. UDP 是无连接的协议\nC. HTTP 运行在网络层\nD. IP 提供可靠传输");
+			if (q10Bad.Source != null)
+				throw new Exception($"Generic stem falsely matched unrelated options: {q10Bad.Source}");
+
+			// 3. Polarity-flipped stem ("正确的是" vs "错误的是") -> must not match.
+			var q5Flip = await Run("5. 下面有关选择进程调度算法的准则正确的是（ ）\nA. 尽量提高处理器利用率\nB. 尽可能提高系统吞吐量\nC. 适当增长进程在就绪队列中的等待时间\nD. 尽快响应交互式用户的请求");
+			if (q5Flip.Source != null)
+				throw new Exception($"Polarity-flipped stem falsely matched: {q5Flip.Source}");
+
+			// 4. Known non-semantic OCR typo with a complete option set should match.
+			var q14Typo = await Run("14. 采用段式存储管理时，一个程序如何分段是在（ ）决定得。\nA. 分配主存时\nB. 用户编程时\nC. 装作业时\nD. 程序执行时");
+			if (q14Typo.Source != "os.md" || !q14Typo.Text.Contains("用户编程时"))
+				throw new Exception($"Typo-tolerant screenshot OCR failed on Q14: {q14Typo.Source}");
+
+			// 5. Completely unrelated question -> must not match.
+			var unrelated = await Run("关于计算机网络 TCP 三次握手与确认号计算，下列说法正确的是？\nA. SYN=1\nB. FIN=1");
+			if (unrelated.Source != null)
+				throw new Exception($"Unrelated question falsely matched: {unrelated.Source}");
+		}
+		finally
+		{
+			libDir.Delete(true);
+			rtDir.Delete(true);
+		}
+	}
+
 	internal static async Task Run()
 	{
 		await CheckImageRetrieval();
+		await CheckLibraryScreenshotRetrieval();
+		await RetrievalTests.Run();
 		using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
 		var exited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 		await foreach (var chunk in AnswerStream.Run(async (emit, token) =>
