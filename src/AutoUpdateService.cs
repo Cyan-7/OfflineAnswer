@@ -218,29 +218,76 @@ internal sealed class AutoUpdateService : IDisposable
 		string[] mirrors = manifest.Mirrors.Length > 0
 			? [.. manifest.Mirrors, .. GetCombinedMirrorPrefixes()]
 			: GetCombinedMirrorPrefixes();
-		string[] downloadCandidates = UpdateConfig.BuildCandidateUrls(manifest.Url, mirrors, allowLoopbackHttp);
+		string tempDir = Path.Combine(runtimeDir, "temp");
+		Directory.CreateDirectory(tempDir);
+
+		// Prefer lightweight app-only package when runtime/deps fingerprint matches.
+		if (manifest.AppPackage is { } appPkg && !manifest.IncludesEngine)
+		{
+			string? localRuntimeHash = UpdatePackageVerifier.ComputeRuntimeHash(runtimeDir);
+			if (string.Equals(localRuntimeHash, appPkg.RuntimeHash, StringComparison.OrdinalIgnoreCase))
+			{
+				string? appStageDir = await TryDownloadAndStagePackageAsync(
+					manifest.VersionText,
+					appPkg.Url,
+					appPkg.Size,
+					appPkg.Sha256,
+					mirrors,
+					tempDir,
+					$"update-app-{manifest.VersionText}",
+					token).ConfigureAwait(false);
+				if (appStageDir is not null)
+					return new StagedUpdate(manifest, appStageDir, IsAppOnly: true);
+			}
+		}
+
+		string? fullStageDir = await TryDownloadAndStagePackageAsync(
+			manifest.VersionText,
+			manifest.Url,
+			manifest.Size,
+			manifest.Sha256,
+			mirrors,
+			tempDir,
+			$"update-{manifest.VersionText}",
+			token).ConfigureAwait(false);
+		if (fullStageDir is not null)
+			return new StagedUpdate(manifest, fullStageDir, IsAppOnly: false);
+
+		onStatusChanged?.Invoke("");
+		return null;
+	}
+
+	private async Task<string?> TryDownloadAndStagePackageAsync(
+		string versionText,
+		string canonicalUrl,
+		long expectedSize,
+		string expectedSha256,
+		string[] mirrors,
+		string tempDir,
+		string partPrefix,
+		CancellationToken token)
+	{
+		string[] downloadCandidates = UpdateConfig.BuildCandidateUrls(canonicalUrl, mirrors, allowLoopbackHttp);
 		if (downloadCandidates.Length == 0)
 			return null;
 
-		string tempDir = Path.Combine(runtimeDir, "temp");
-		Directory.CreateDirectory(tempDir);
-		string partPath = Path.Combine(tempDir, $"update-{manifest.VersionText}.zip.part");
-		string stageDir = Path.Combine(tempDir, $"OfflineAnswer-Update-Stage-{manifest.VersionText}-{Guid.NewGuid():N}");
+		string partPath = Path.Combine(tempDir, $"{partPrefix}.zip.part");
+		string stageDir = Path.Combine(tempDir, $"OfflineAnswer-Update-Stage-{versionText}-{Guid.NewGuid():N}");
 
 		foreach (string candidateUrl in downloadCandidates)
 		{
 			token.ThrowIfCancellationRequested();
 			try
 			{
-				onStatusChanged?.Invoke($"正在下载 v{manifest.VersionText}");
-				if (!await TryDownloadCandidateAsync(candidateUrl, manifest, partPath, token).ConfigureAwait(false))
+				onStatusChanged?.Invoke($"正在下载 v{versionText}");
+				if (!await TryDownloadCandidateAsync(candidateUrl, versionText, expectedSize, partPath, token).ConfigureAwait(false))
 					continue;
 
-				onStatusChanged?.Invoke($"正在校验 v{manifest.VersionText}");
-				if (UpdatePackageVerifier.VerifyZipAndExtract(partPath, manifest, stageDir, out string? verifyError))
+				onStatusChanged?.Invoke($"正在校验 v{versionText}");
+				if (UpdatePackageVerifier.VerifyZipAndExtract(partPath, expectedSize, expectedSha256, stageDir, out _))
 				{
-					onStatusChanged?.Invoke($"新版 v{manifest.VersionText} 已就绪，关闭设置后将在空闲时自动重启程序");
-					return new StagedUpdate(manifest, stageDir);
+					onStatusChanged?.Invoke($"新版 v{versionText} 已就绪，关闭设置后将在空闲时自动重启程序");
+					return stageDir;
 				}
 
 				AppLog.Event("update_verify_failed");
@@ -252,13 +299,13 @@ internal sealed class AutoUpdateService : IDisposable
 			}
 		}
 
-		onStatusChanged?.Invoke("");
 		return null;
 	}
 
 	private async Task<bool> TryDownloadCandidateAsync(
 		string candidateUrl,
-		UpdateManifest manifest,
+		string versionText,
+		long expectedSize,
 		string partPath,
 		CancellationToken token)
 	{
@@ -278,7 +325,7 @@ internal sealed class AutoUpdateService : IDisposable
 			if (IsHtmlContentType(response.Content.Headers.ContentType?.MediaType))
 				return false;
 
-			if (response.Content.Headers.ContentLength is long contentLength && contentLength != manifest.Size)
+			if (response.Content.Headers.ContentLength is long contentLength && contentLength != expectedSize)
 				return false;
 
 			await using Stream network = await response.Content.ReadAsStreamAsync(connectCts.Token).ConfigureAwait(false);
@@ -319,14 +366,14 @@ internal sealed class AutoUpdateService : IDisposable
 				await file.WriteAsync(buffer.AsMemory(0, read), token).ConfigureAwait(false);
 				totalRead += read;
 
-				if (totalRead > manifest.Size)
+				if (totalRead > expectedSize)
 					return false;
 
-				int percent = (int)Math.Clamp((totalRead * 100) / manifest.Size, 0, 100);
+				int percent = (int)Math.Clamp((totalRead * 100) / expectedSize, 0, 100);
 				if (percent != lastPercent)
 				{
 					lastPercent = percent;
-					onStatusChanged?.Invoke($"正在下载 v{manifest.VersionText}（{percent}%）");
+					onStatusChanged?.Invoke($"正在下载 v{versionText}（{percent}%）");
 				}
 
 				if (stopwatch.Elapsed >= speedGracePeriod)
@@ -341,7 +388,7 @@ internal sealed class AutoUpdateService : IDisposable
 			}
 
 			await file.FlushAsync(token).ConfigureAwait(false);
-			return totalRead == manifest.Size;
+			return totalRead == expectedSize;
 		}
 		catch (OperationCanceledException) when (token.IsCancellationRequested)
 		{

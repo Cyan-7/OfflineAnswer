@@ -15,11 +15,14 @@ internal static class UpdateTests
 		TestAppVersion();
 		TestUpdateConfig();
 		TestManifestAndSignature();
+		TestRuntimeHash();
 		TestPackageVerifier();
 		TestStateStore();
 		await TestAutoUpdateServiceAsync();
+		await TestAppOnlyUpdateSelectionAsync();
 		TestSwapAndRollback();
-		Console.WriteLine("Update tests passed: version, config/mirrors, manifest/signature, zip verifier, state store, fallback/slow-speed download, and atomic swap/rollback.");
+		TestAppOnlySwapAndRollback();
+		Console.WriteLine("Update tests passed: version, config/mirrors, manifest/signature, runtime hash, zip verifier, state store, fallback/slow-speed download, app-only selection/fallback, and atomic swap/rollback.");
 	}
 
 	private static void TestAppVersion()
@@ -141,6 +144,92 @@ internal static class UpdateTests
 		string badAssetJson = manifestJson.Replace("OfflineAnswer-Update-v1.0.1.zip", "../evil.zip", StringComparison.Ordinal);
 		if (UpdateManifest.TryParse(badAssetJson, false, null, out _, out _))
 			throw new Exception("Unsafe asset name must be rejected.");
+
+		// app_package valid signature accepted; tampered/wrong-key app_package discarded while full manifest still passes.
+		string appSha = new('c', 64);
+		string rtHash = new('d', 64);
+		long appSize = 1536;
+		string appPayload = UpdateManifest.BuildAppSigningPayload("1.0.1", "OfflineAnswer-App-v1.0.1.zip", appSha, appSize, rtHash);
+		string appSig = Convert.ToBase64String(ecdsa.SignData(Encoding.UTF8.GetBytes(appPayload), HashAlgorithmName.SHA256));
+
+		string manifestWithAppJson = JsonSerializer.Serialize(new
+		{
+			version = "v1.0.1",
+			asset = "OfflineAnswer-Update-v1.0.1.zip",
+			url = "https://github.com/alice/OfflineAnswer/releases/download/v1.0.1/OfflineAnswer-Update-v1.0.1.zip",
+			sha256 = sha,
+			size,
+			includes_engine = false,
+			signature = sig,
+			app_package = new
+			{
+				asset = "OfflineAnswer-App-v1.0.1.zip",
+				url = "https://github.com/alice/OfflineAnswer/releases/download/v1.0.1/OfflineAnswer-App-v1.0.1.zip",
+				sha256 = appSha.ToUpperInvariant(),
+				size = appSize,
+				runtime_hash = rtHash.ToUpperInvariant(),
+				signature = appSig
+			}
+		});
+		if (!UpdateManifest.TryParse(manifestWithAppJson, false, pubPem, out var parsedWithApp, out string? appErr)
+			|| parsedWithApp?.AppPackage is null
+			|| parsedWithApp.AppPackage.Sha256 != appSha
+			|| parsedWithApp.AppPackage.RuntimeHash != rtHash)
+		{
+			throw new Exception($"Valid app_package signature rejected: {appErr}");
+		}
+
+		string tamperedAppJson = manifestWithAppJson.Replace(appSha.ToUpperInvariant(), new string('e', 64), StringComparison.Ordinal);
+		if (!UpdateManifest.TryParse(tamperedAppJson, false, pubPem, out var parsedTamperedApp, out _)
+			|| parsedTamperedApp is null
+			|| parsedTamperedApp.AppPackage is not null)
+		{
+			throw new Exception("Tampered app_package should be discarded while keeping valid full manifest.");
+		}
+	}
+
+	private static void TestRuntimeHash()
+	{
+		string tempDir = CreateTempDir();
+		try
+		{
+			string runtimeDir = Path.Combine(tempDir, ".offlineanswer");
+			Directory.CreateDirectory(Path.Combine(runtimeDir, "sub"));
+			Directory.CreateDirectory(Path.Combine(runtimeDir, "model"));
+			Directory.CreateDirectory(Path.Combine(runtimeDir, "knowledge"));
+			Directory.CreateDirectory(Path.Combine(runtimeDir, "engine-13045"));
+
+			if (UpdatePackageVerifier.ComputeRuntimeHash(runtimeDir) is not null)
+				throw new Exception("Empty runtime dir should return null hash.");
+
+			File.WriteAllText(Path.Combine(runtimeDir, "coreclr.dll"), "coreclr-v1", Utf8NoBom);
+			File.WriteAllText(Path.Combine(runtimeDir, "sub", "Avalonia.Base.dll"), "avalonia-v1", Utf8NoBom);
+			string? baseline = UpdatePackageVerifier.ComputeRuntimeHash(runtimeDir);
+			if (string.IsNullOrEmpty(baseline) || baseline.Length != 64)
+				throw new Exception($"Invalid baseline runtime hash: '{baseline}'");
+
+			// Mutating app-layer or excluded files/dirs must NOT change runtime_hash.
+			File.WriteAllText(Path.Combine(runtimeDir, "OfflineAnswer.dll"), "app-v1", Utf8NoBom);
+			File.WriteAllText(Path.Combine(runtimeDir, "OfflineAnswer.exe"), "app-exe-v1", Utf8NoBom);
+			File.WriteAllText(Path.Combine(runtimeDir, "build-manifest.json"), "{}", Utf8NoBom);
+			File.WriteAllText(Path.Combine(runtimeDir, "使用说明.md"), "readme", Utf8NoBom);
+			File.WriteAllText(Path.Combine(runtimeDir, "model", "m.gguf"), "model", Utf8NoBom);
+			File.WriteAllText(Path.Combine(runtimeDir, "knowledge", "k.json"), "knowledge", Utf8NoBom);
+			File.WriteAllText(Path.Combine(runtimeDir, "engine-13045", "llama-server.exe"), "engine", Utf8NoBom);
+			File.WriteAllText(Path.Combine(runtimeDir, UpdateStateStore.FileName), "{}", Utf8NoBom);
+
+			if (UpdatePackageVerifier.ComputeRuntimeHash(runtimeDir) != baseline)
+				throw new Exception("Excluded/app-layer files unexpectedly affected runtime_hash.");
+
+			// Mutating a runtime DLL must change runtime_hash.
+			File.WriteAllText(Path.Combine(runtimeDir, "coreclr.dll"), "coreclr-v2", Utf8NoBom);
+			if (UpdatePackageVerifier.ComputeRuntimeHash(runtimeDir) == baseline)
+				throw new Exception("Changing runtime DLL did not change runtime_hash.");
+		}
+		finally
+		{
+			DeleteTempDir(tempDir);
+		}
 	}
 
 	private static void TestPackageVerifier()
@@ -456,6 +545,204 @@ internal static class UpdateTests
 				if (await skipSvc.CheckAndStageOnceAsync(default) is not null)
 					throw new Exception("Previously failed version 1.0.1 should have been skipped.");
 			}
+		}
+		finally
+		{
+			DeleteTempDir(tempDir);
+		}
+	}
+
+	private static async Task TestAppOnlyUpdateSelectionAsync()
+	{
+		string tempDir = CreateTempDir();
+		try
+		{
+			string runtimeDir = Path.Combine(tempDir, ".offlineanswer");
+			Directory.CreateDirectory(runtimeDir);
+			File.WriteAllText(Path.Combine(runtimeDir, "coreclr.dll"), "coreclr-stable", Utf8NoBom);
+			File.WriteAllText(Path.Combine(runtimeDir, "Avalonia.Base.dll"), "avalonia-stable", Utf8NoBom);
+			string localRtHash = UpdatePackageVerifier.ComputeRuntimeHash(runtimeDir)
+				?? throw new Exception("Expected non-null local runtime hash.");
+
+			string appZip = Path.Combine(tempDir, "app-v101.zip");
+			CreateTestZip(appZip, new()
+			{
+				["OfflineAnswer.exe"] = PadBytes("launcher-app-101", 1200),
+				[".offlineanswer/OfflineAnswer.exe"] = PadBytes("rt-exe-app-101", 1200),
+				[".offlineanswer/OfflineAnswer.dll"] = PadBytes("rt-dll-app-101", 1200)
+			});
+			string fullZip = Path.Combine(tempDir, "full-v101.zip");
+			CreateTestZip(fullZip, new()
+			{
+				["OfflineAnswer.exe"] = PadBytes("launcher-full-101", 1200),
+				[".offlineanswer/OfflineAnswer.exe"] = PadBytes("rt-exe-full-101", 1200),
+				[".offlineanswer/OfflineAnswer.dll"] = PadBytes("rt-dll-full-101", 1200),
+				[".offlineanswer/coreclr.dll"] = PadBytes("coreclr-full-101", 1200)
+			});
+
+			byte[] appBytes = await File.ReadAllBytesAsync(appZip);
+			byte[] fullBytes = await File.ReadAllBytesAsync(fullZip);
+			string appHash = UpdatePackageVerifier.ComputeSha256Hex(appZip);
+			string fullHash = UpdatePackageVerifier.ComputeSha256Hex(fullZip);
+
+			string BuildManifestJson(string rtHash, bool includesEngine) => JsonSerializer.Serialize(new
+			{
+				version = "1.0.1",
+				asset = "OfflineAnswer-Update-v1.0.1.zip",
+				url = "https://github.com/alice/OfflineAnswer/releases/download/v1.0.1/OfflineAnswer-Update-v1.0.1.zip",
+				sha256 = fullHash,
+				size = fullBytes.LongLength,
+				includes_engine = includesEngine,
+				app_package = new
+				{
+					asset = "OfflineAnswer-App-v1.0.1.zip",
+					url = "https://github.com/alice/OfflineAnswer/releases/download/v1.0.1/OfflineAnswer-App-v1.0.1.zip",
+					sha256 = appHash,
+					size = appBytes.LongLength,
+					runtime_hash = rtHash
+				}
+			});
+
+			// 1) Matching runtime_hash selects app-only package and never downloads full zip.
+			var requested = new List<string>();
+			string activeManifest = BuildManifestJson(localRtHash, includesEngine: false);
+			bool failAppDownload = false;
+			var handler = new MockUpdateHandler((req, _) =>
+			{
+				string url = req.RequestUri!.AbsoluteUri;
+				requested.Add(url);
+				if (url.EndsWith("update-manifest.json", StringComparison.OrdinalIgnoreCase))
+					return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+					{
+						Content = new StringContent(activeManifest, Encoding.UTF8, "application/json")
+					});
+				if (url.Contains("OfflineAnswer-App-", StringComparison.OrdinalIgnoreCase))
+				{
+					if (failAppDownload)
+						return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+					var resp = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(appBytes) };
+					resp.Content.Headers.ContentType = new MediaTypeHeaderValue("application/zip");
+					return Task.FromResult(resp);
+				}
+				var fullResp = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(fullBytes) };
+				fullResp.Content.Headers.ContentType = new MediaTypeHeaderValue("application/zip");
+				return Task.FromResult(fullResp);
+			});
+
+			using (var svc = new AutoUpdateService(runtimeDir, tempDir, _ => { }, handler: handler, repository: "alice/OfflineAnswer", mirrorPrefixes: [""], currentVersion: new Version(1, 0, 0), allowLoopbackHttp: false))
+			{
+				StagedUpdate? staged = await svc.CheckAndStageOnceAsync(default);
+				if (staged is null || !staged.IsAppOnly)
+					throw new Exception("Expected app-only update when runtime_hash matches.");
+				if (requested.Any(u => u.Contains("OfflineAnswer-Update-", StringComparison.OrdinalIgnoreCase)))
+					throw new Exception("Full package should not have been requested when app-only succeeded.");
+			}
+
+			// 2) Mismatched runtime_hash skips app-only and downloads full package.
+			requested.Clear();
+			activeManifest = BuildManifestJson(new string('f', 64), includesEngine: false);
+			using (var svc = new AutoUpdateService(runtimeDir, tempDir, _ => { }, handler: handler, repository: "alice/OfflineAnswer", mirrorPrefixes: [""], currentVersion: new Version(1, 0, 0), allowLoopbackHttp: false))
+			{
+				StagedUpdate? staged = await svc.CheckAndStageOnceAsync(default);
+				if (staged is null || staged.IsAppOnly)
+					throw new Exception("Expected full update when runtime_hash mismatches.");
+				if (requested.Any(u => u.Contains("OfflineAnswer-App-", StringComparison.OrdinalIgnoreCase)))
+					throw new Exception("App-only package should not have been requested when runtime_hash mismatches.");
+			}
+
+			// 3) Failing app-only download falls back to full package.
+			requested.Clear();
+			failAppDownload = true;
+			activeManifest = BuildManifestJson(localRtHash, includesEngine: false);
+			using (var svc = new AutoUpdateService(runtimeDir, tempDir, _ => { }, handler: handler, repository: "alice/OfflineAnswer", mirrorPrefixes: [""], currentVersion: new Version(1, 0, 0), allowLoopbackHttp: false))
+			{
+				StagedUpdate? staged = await svc.CheckAndStageOnceAsync(default);
+				if (staged is null || staged.IsAppOnly)
+					throw new Exception("Expected fallback to full package when app-only returns 404.");
+			}
+
+			// 4) includes_engine == true skips app-only even when runtime_hash matches.
+			requested.Clear();
+			failAppDownload = false;
+			activeManifest = BuildManifestJson(localRtHash, includesEngine: true);
+			using (var svc = new AutoUpdateService(runtimeDir, tempDir, _ => { }, handler: handler, repository: "alice/OfflineAnswer", mirrorPrefixes: [""], currentVersion: new Version(1, 0, 0), allowLoopbackHttp: false))
+			{
+				StagedUpdate? staged = await svc.CheckAndStageOnceAsync(default);
+				if (staged is null || staged.IsAppOnly)
+					throw new Exception("Expected full update when includes_engine is true.");
+				if (requested.Any(u => u.Contains("OfflineAnswer-App-", StringComparison.OrdinalIgnoreCase)))
+					throw new Exception("App-only package should be skipped when includes_engine is true.");
+			}
+		}
+		finally
+		{
+			DeleteTempDir(tempDir);
+		}
+	}
+
+	private static void TestAppOnlySwapAndRollback()
+	{
+		string tempDir = CreateTempDir();
+		try
+		{
+			string target = Path.Combine(tempDir, "target");
+			string targetRuntime = Path.Combine(target, ".offlineanswer");
+			Directory.CreateDirectory(Path.Combine(targetRuntime, "model"));
+			Directory.CreateDirectory(Path.Combine(targetRuntime, "temp"));
+			Directory.CreateDirectory(Path.Combine(targetRuntime, "knowledge"));
+
+			File.WriteAllText(Path.Combine(target, "OfflineAnswer.exe"), "launcher-v1", Utf8NoBom);
+			File.WriteAllText(Path.Combine(target, "config.json"), "{\"k\":1}", Utf8NoBom);
+			File.WriteAllText(Path.Combine(targetRuntime, "OfflineAnswer.exe"), "rt-exe-v1", Utf8NoBom);
+			File.WriteAllText(Path.Combine(targetRuntime, "OfflineAnswer.dll"), "rt-dll-v1", Utf8NoBom);
+			File.WriteAllText(Path.Combine(targetRuntime, "coreclr.dll"), "coreclr-untouched", Utf8NoBom);
+			File.WriteAllText(Path.Combine(targetRuntime, "Avalonia.Base.dll"), "avalonia-untouched", Utf8NoBom);
+			File.WriteAllText(Path.Combine(targetRuntime, "knowledge", "k.json"), "k-v1", Utf8NoBom);
+			File.WriteAllText(Path.Combine(targetRuntime, "model", "Qwen.gguf"), "model-bytes", Utf8NoBom);
+
+			string stage = Path.Combine(targetRuntime, "temp", "OfflineAnswer-Update-Stage-app");
+			string stageRuntime = Path.Combine(stage, ".offlineanswer");
+			Directory.CreateDirectory(Path.Combine(stageRuntime, "knowledge"));
+			File.WriteAllText(Path.Combine(stage, "OfflineAnswer.exe"), "launcher-v2", Utf8NoBom);
+			File.WriteAllText(Path.Combine(stageRuntime, "OfflineAnswer.exe"), "rt-exe-v2", Utf8NoBom);
+			File.WriteAllText(Path.Combine(stageRuntime, "OfflineAnswer.dll"), "rt-dll-v2", Utf8NoBom);
+			File.WriteAllText(Path.Combine(stageRuntime, "app-extra.txt"), "new-app-file", Utf8NoBom);
+			File.WriteAllText(Path.Combine(stageRuntime, "knowledge", "k.json"), "k-v2", Utf8NoBom);
+
+			if (!UpdateApplier.SwapFiles(target, stage, out string rollbackDir, out string? error, appOnly: true))
+				throw new Exception($"App-only SwapFiles failed: {error}");
+
+			if (File.ReadAllText(Path.Combine(target, "OfflineAnswer.exe")) != "launcher-v2"
+				|| File.ReadAllText(Path.Combine(targetRuntime, "OfflineAnswer.dll")) != "rt-dll-v2"
+				|| File.ReadAllText(Path.Combine(targetRuntime, "knowledge", "k.json")) != "k-v2"
+				|| !File.Exists(Path.Combine(targetRuntime, "app-extra.txt"))
+				|| File.ReadAllText(Path.Combine(targetRuntime, "coreclr.dll")) != "coreclr-untouched"
+				|| File.ReadAllText(Path.Combine(targetRuntime, "Avalonia.Base.dll")) != "avalonia-untouched"
+				|| File.ReadAllText(Path.Combine(targetRuntime, "model", "Qwen.gguf")) != "model-bytes")
+			{
+				throw new Exception("App-only SwapFiles did not preserve untouched runtime/user files.");
+			}
+
+			if (!UpdateApplier.RestoreRollback(target, rollbackDir))
+				throw new Exception("App-only RestoreRollback failed.");
+
+			if (File.ReadAllText(Path.Combine(target, "OfflineAnswer.exe")) != "launcher-v1"
+				|| File.ReadAllText(Path.Combine(targetRuntime, "OfflineAnswer.dll")) != "rt-dll-v1"
+				|| File.ReadAllText(Path.Combine(targetRuntime, "knowledge", "k.json")) != "k-v1"
+				|| File.Exists(Path.Combine(targetRuntime, "app-extra.txt"))
+				|| File.ReadAllText(Path.Combine(targetRuntime, "coreclr.dll")) != "coreclr-untouched"
+				|| File.ReadAllText(Path.Combine(targetRuntime, "Avalonia.Base.dll")) != "avalonia-untouched"
+				|| File.ReadAllText(Path.Combine(targetRuntime, "model", "Qwen.gguf")) != "model-bytes")
+			{
+				throw new Exception("App-only RestoreRollback failed to restore v1 cleanly while preserving runtime DLLs.");
+			}
+
+			// Verify CleanupStaleTempDirs cleans stale OfflineAnswer-Update-Helper-* directories.
+			string staleHelper = Directory.CreateDirectory(Path.Combine(targetRuntime, "temp", "OfflineAnswer-Update-Helper-1.0.1-test")).FullName;
+			Directory.SetLastWriteTimeUtc(staleHelper, DateTime.UtcNow.AddHours(-1));
+			UpdateApplier.CleanupStaleTempDirs(targetRuntime);
+			if (Directory.Exists(staleHelper))
+				throw new Exception("Stale helper directory was not cleaned up.");
 		}
 		finally
 		{

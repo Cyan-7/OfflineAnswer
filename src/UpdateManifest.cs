@@ -6,6 +6,14 @@ using System.Text.Json.Serialization;
 
 namespace OfflineAnswer;
 
+internal sealed record AppUpdatePackage(
+	string Asset,
+	string Url,
+	string Sha256,
+	long Size,
+	string RuntimeHash,
+	string? Signature);
+
 internal sealed record UpdateManifest(
 	string VersionText,
 	Version Version,
@@ -17,7 +25,8 @@ internal sealed record UpdateManifest(
 	Version? MinVersion,
 	string[] Mirrors,
 	string? Notes,
-	string? Signature)
+	string? Signature,
+	AppUpdatePackage? AppPackage = null)
 {
 	internal const long MinPackageBytes = 1024;
 	internal const long MaxPackageBytes = 512L * 1024 * 1024;
@@ -27,6 +36,16 @@ internal sealed record UpdateManifest(
 		PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
 		PropertyNameCaseInsensitive = true
 	};
+
+	private sealed record RawAppPackage
+	{
+		public string? Asset { get; init; }
+		public string? Url { get; init; }
+		public string? Sha256 { get; init; }
+		public long Size { get; init; }
+		public string? RuntimeHash { get; init; }
+		public string? Signature { get; init; }
+	}
 
 	private sealed record RawManifest
 	{
@@ -40,10 +59,19 @@ internal sealed record UpdateManifest(
 		public string[]? Mirrors { get; init; }
 		public string? Notes { get; init; }
 		public string? Signature { get; init; }
+		public RawAppPackage? AppPackage { get; init; }
 	}
 
 	internal static string BuildSigningPayload(string versionText, string asset, string sha256Lower, long size) =>
 		$"{versionText}\n{asset}\n{sha256Lower}\n{size}";
+
+	internal static string BuildAppSigningPayload(
+		string versionText,
+		string asset,
+		string sha256Lower,
+		long size,
+		string runtimeHashLower) =>
+		$"{versionText}\n{asset}\n{sha256Lower}\n{size}\n{runtimeHashLower}";
 
 	internal static bool TryParse(
 		string json,
@@ -151,6 +179,12 @@ internal sealed record UpdateManifest(
 			}
 		}
 
+		AppUpdatePackage? appPackage = ParseAppPackage(
+			raw.AppPackage,
+			normalizedVersionText,
+			allowLoopbackHttp,
+			publicKeyPem);
+
 		manifest = new UpdateManifest(
 			normalizedVersionText,
 			parsedVersion,
@@ -162,8 +196,51 @@ internal sealed record UpdateManifest(
 			minVersion,
 			mirrors,
 			raw.Notes,
-			signature);
+			signature,
+			appPackage);
 		return true;
+	}
+
+	private static AppUpdatePackage? ParseAppPackage(
+		RawAppPackage? rawApp,
+		string normalizedVersionText,
+		bool allowLoopbackHttp,
+		string? publicKeyPem)
+	{
+		if (rawApp is null)
+			return null;
+
+		string asset = rawApp.Asset?.Trim() ?? "";
+		if (!IsSafeAssetName(asset))
+			return null;
+
+		string url = rawApp.Url?.Trim() ?? "";
+		if (!UpdateConfig.TryValidateUrl(url, allowLoopbackHttp, out _))
+			return null;
+
+		string sha256 = rawApp.Sha256?.Trim().ToLowerInvariant() ?? "";
+		if (!IsValidSha256Hex(sha256))
+			return null;
+
+		if (rawApp.Size is < MinPackageBytes or > MaxPackageBytes)
+			return null;
+
+		string runtimeHash = rawApp.RuntimeHash?.Trim().ToLowerInvariant() ?? "";
+		if (!IsValidSha256Hex(runtimeHash))
+			return null;
+
+		string? signature = string.IsNullOrWhiteSpace(rawApp.Signature) ? null : rawApp.Signature.Trim();
+		if (!string.IsNullOrWhiteSpace(publicKeyPem))
+		{
+			if (signature is null)
+				return null;
+
+			string payload = BuildAppSigningPayload(normalizedVersionText, asset, sha256, rawApp.Size, runtimeHash);
+			if (!VerifySignaturePayload(publicKeyPem, payload, signature))
+				return null;
+		}
+
+		return new AppUpdatePackage(asset, url, sha256, rawApp.Size, runtimeHash, signature);
 	}
 
 	private static bool VerifySignature(
@@ -172,12 +249,18 @@ internal sealed record UpdateManifest(
 		string asset,
 		string sha256Lower,
 		long size,
+		string signatureBase64) =>
+		VerifySignaturePayload(publicKeyPem, BuildSigningPayload(versionText, asset, sha256Lower, size), signatureBase64);
+
+	private static bool VerifySignaturePayload(
+		string publicKeyPem,
+		string payloadText,
 		string signatureBase64)
 	{
 		try
 		{
 			byte[] signatureBytes = Convert.FromBase64String(signatureBase64);
-			byte[] payload = Encoding.UTF8.GetBytes(BuildSigningPayload(versionText, asset, sha256Lower, size));
+			byte[] payload = Encoding.UTF8.GetBytes(payloadText);
 			using var ecdsa = ECDsa.Create();
 			ecdsa.ImportFromPem(publicKeyPem);
 			return ecdsa.VerifyData(payload, signatureBytes, HashAlgorithmName.SHA256);
@@ -212,6 +295,33 @@ internal sealed record UpdateManifest(
 internal static class UpdatePackageVerifier
 {
 	internal const long MaxUncompressedBytes = 1024L * 1024 * 1024;
+
+	private static readonly HashSet<string> ExcludedRuntimeTopDirs = new(StringComparer.OrdinalIgnoreCase)
+	{
+		"model",
+		"library",
+		"library-cache",
+		"temp",
+		"engine-13045",
+		"knowledge",
+		"licenses"
+	};
+
+	private static readonly HashSet<string> ExcludedRuntimeTopFiles = new(StringComparer.OrdinalIgnoreCase)
+	{
+		"OfflineAnswer.exe",
+		"OfflineAnswer.dll",
+		"OfflineAnswer.deps.json",
+		"OfflineAnswer.runtimeconfig.json",
+		"build-manifest.json",
+		"AppLogo.ico",
+		"AppLogo.png",
+		"Markdig-LICENSE.txt",
+		"使用说明.md",
+		UpdateStateStore.FileName,
+		RuntimeProfileStore.FileName,
+		UpdateConfig.MirrorsCacheFileName
+	};
 
 	private static readonly string[] RequiredEntries =
 	[
@@ -251,9 +361,71 @@ internal static class UpdatePackageVerifier
 		return Convert.ToHexString(hash).ToLowerInvariant();
 	}
 
+	internal static IReadOnlyList<string> EnumerateRuntimeDepsFiles(string runtimeDir)
+	{
+		if (!Directory.Exists(runtimeDir))
+			return [];
+
+		var results = new List<string>();
+		string root = Path.GetFullPath(runtimeDir);
+		foreach (string entryPath in Directory.EnumerateFileSystemEntries(root))
+		{
+			string name = Path.GetFileName(entryPath);
+			if (Directory.Exists(entryPath))
+			{
+				if (ExcludedRuntimeTopDirs.Contains(name))
+					continue;
+				foreach (string file in Directory.EnumerateFiles(entryPath, "*", SearchOption.AllDirectories))
+					results.Add(Path.GetRelativePath(root, file));
+			}
+			else if (File.Exists(entryPath))
+			{
+				if (ExcludedRuntimeTopFiles.Contains(name))
+					continue;
+				results.Add(name);
+			}
+		}
+
+		return results;
+	}
+
+	internal static string? ComputeRuntimeHash(string runtimeDir)
+	{
+		IReadOnlyList<string> relativeFiles = EnumerateRuntimeDepsFiles(runtimeDir);
+		if (relativeFiles.Count == 0)
+			return null;
+
+		var entries = new List<(string NormalizedPath, string Sha256)>(relativeFiles.Count);
+		foreach (string relPath in relativeFiles)
+		{
+			string fullPath = Path.Combine(runtimeDir, relPath);
+			string normalized = relPath.Replace('\\', '/').ToLowerInvariant();
+			entries.Add((normalized, ComputeSha256Hex(fullPath)));
+		}
+
+		entries.Sort(static (a, b) => string.Compare(a.NormalizedPath, b.NormalizedPath, StringComparison.Ordinal));
+
+		var sb = new StringBuilder(entries.Count * 96);
+		foreach (var (normalized, sha) in entries)
+		{
+			sb.Append(normalized).Append(':').Append(sha).Append('\n');
+		}
+
+		byte[] digest = SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString()));
+		return Convert.ToHexString(digest).ToLowerInvariant();
+	}
+
 	internal static bool VerifyZipAndExtract(
 		string zipPath,
 		UpdateManifest manifest,
+		string stageDirectory,
+		out string? error) =>
+		VerifyZipAndExtract(zipPath, manifest.Size, manifest.Sha256, stageDirectory, out error);
+
+	internal static bool VerifyZipAndExtract(
+		string zipPath,
+		long expectedSize,
+		string expectedSha256,
 		string stageDirectory,
 		out string? error)
 	{
@@ -265,14 +437,14 @@ internal static class UpdatePackageVerifier
 		}
 
 		var info = new FileInfo(zipPath);
-		if (info.Length != manifest.Size)
+		if (info.Length != expectedSize)
 		{
-			error = $"更新包大小不匹配（期望 {manifest.Size} 字节，实际 {info.Length} 字节）。";
+			error = $"更新包大小不匹配（期望 {expectedSize} 字节，实际 {info.Length} 字节）。";
 			return false;
 		}
 
 		string actualHash = ComputeSha256Hex(zipPath);
-		byte[] expectedBytes = Convert.FromHexString(manifest.Sha256);
+		byte[] expectedBytes = Convert.FromHexString(expectedSha256);
 		byte[] actualBytes = Convert.FromHexString(actualHash);
 		if (!CryptographicOperations.FixedTimeEquals(expectedBytes, actualBytes))
 		{

@@ -1,12 +1,19 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json;
 
 namespace OfflineAnswer;
 
-internal sealed record StagedUpdate(UpdateManifest Manifest, string StageDirectory);
+internal sealed record StagedUpdate(UpdateManifest Manifest, string StageDirectory, bool IsAppOnly = false);
 
-internal static class UpdateApplier
+internal static partial class UpdateApplier
 {
+	private const string AppOnlyEntriesFileName = "app-only-entries.json";
+
+	[LibraryImport("kernel32.dll", EntryPoint = "CreateHardLinkW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+	[return: MarshalAs(UnmanagedType.Bool)]
+	private static partial bool CreateHardLinkW(string lpFileName, string lpExistingFileName, nint lpSecurityAttributes);
 	private static readonly HashSet<string> AlwaysPreserved = new(StringComparer.OrdinalIgnoreCase)
 	{
 		"model",
@@ -30,7 +37,17 @@ internal static class UpdateApplier
 	internal static void LaunchApplyHelper(StagedUpdate staged, string targetLaunchDir, string currentVersion)
 	{
 		string runtimeDir = Path.Combine(targetLaunchDir, ".offlineanswer");
-		string helperExe = Path.Combine(staged.StageDirectory, ".offlineanswer", "OfflineAnswer.exe");
+		string helperDir;
+		if (staged.IsAppOnly)
+		{
+			helperDir = PrepareAppOnlyHelperDir(runtimeDir, staged.StageDirectory, staged.Manifest.VersionText);
+		}
+		else
+		{
+			helperDir = Path.Combine(staged.StageDirectory, ".offlineanswer");
+		}
+
+		string helperExe = Path.Combine(helperDir, "OfflineAnswer.exe");
 		if (!File.Exists(helperExe))
 			throw new FileNotFoundException("暂存更新目录缺少 OfflineAnswer.exe。", helperExe);
 
@@ -38,11 +55,13 @@ internal static class UpdateApplier
 
 		var start = new ProcessStartInfo(helperExe)
 		{
-			WorkingDirectory = Path.GetDirectoryName(helperExe)!,
+			WorkingDirectory = helperDir,
 			UseShellExecute = false,
 			CreateNoWindow = true
 		};
 		start.ArgumentList.Add("--apply-update");
+		start.ArgumentList.Add("--mode");
+		start.ArgumentList.Add(staged.IsAppOnly ? "app-only" : "full");
 		start.ArgumentList.Add("--pid");
 		start.ArgumentList.Add(Environment.ProcessId.ToString());
 		start.ArgumentList.Add("--target");
@@ -56,6 +75,34 @@ internal static class UpdateApplier
 
 		if (Process.Start(start) is null)
 			throw new InvalidOperationException("无法启动自动更新安装进程。");
+	}
+
+	private static string PrepareAppOnlyHelperDir(string runtimeDir, string stageDirectory, string versionText)
+	{
+		string helperDir = Path.Combine(runtimeDir, "temp", $"OfflineAnswer-Update-Helper-{versionText}-{Guid.NewGuid():N}");
+		Directory.CreateDirectory(helperDir);
+
+		foreach (string relPath in UpdatePackageVerifier.EnumerateRuntimeDepsFiles(runtimeDir))
+		{
+			string src = Path.Combine(runtimeDir, relPath);
+			string dst = Path.Combine(helperDir, relPath);
+			string? parent = Path.GetDirectoryName(dst);
+			if (!string.IsNullOrEmpty(parent))
+				Directory.CreateDirectory(parent);
+			if (!CreateHardLinkW(dst, src, nint.Zero))
+				File.Copy(src, dst, overwrite: true);
+		}
+
+		string stageRuntime = Path.Combine(stageDirectory, ".offlineanswer");
+		foreach (string entryPath in Directory.EnumerateFileSystemEntries(stageRuntime))
+		{
+			string name = Path.GetFileName(entryPath);
+			if (AlwaysPreserved.Contains(name))
+				continue;
+			CopyEntry(entryPath, Path.Combine(helperDir, name));
+		}
+
+		return helperDir;
 	}
 
 	internal static int RunApplyCommand(string[] args)
@@ -89,7 +136,10 @@ internal static class UpdateApplier
 		if (Directory.Exists(stagedEngine))
 			StopTargetEngineProcesses(Path.Combine(runtimeDir, "engine-13045"));
 
-		if (!SwapFiles(resolvedTarget, resolvedStage, out string rollbackDir, out string? swapError))
+		bool appOnly = options.TryGetValue("--mode", out string? mode)
+			&& string.Equals(mode, "app-only", StringComparison.OrdinalIgnoreCase);
+
+		if (!SwapFiles(resolvedTarget, resolvedStage, out string rollbackDir, out string? swapError, appOnly: appOnly))
 		{
 			AppLog.At(logPath, "update_swap_failed");
 			UpdateStateStore.RecordFailure(runtimeDir, toVersion, fromVersion);
@@ -148,7 +198,8 @@ internal static class UpdateApplier
 		string targetLaunchDir,
 		string stageDirectory,
 		out string rollbackRoot,
-		out string? error)
+		out string? error,
+		bool appOnly = false)
 	{
 		error = null;
 		string resolvedTarget = Path.GetFullPath(targetLaunchDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
@@ -181,6 +232,53 @@ internal static class UpdateApplier
 
 				if (File.Exists(targetLauncher))
 					File.Copy(targetLauncher, Path.Combine(rollbackRoot, "OfflineAnswer.exe"), overwrite: true);
+
+				if (appOnly)
+				{
+					string[] stageNames = Directory.EnumerateFileSystemEntries(stageRuntime)
+						.Select(Path.GetFileName)
+						.Where(n => !string.IsNullOrEmpty(n) && !AlwaysPreserved.Contains(n))
+						.Cast<string>()
+						.ToArray();
+
+					foreach (string name in stageNames)
+					{
+						string existingPath = Path.Combine(targetRuntime, name);
+						if (File.Exists(existingPath) || Directory.Exists(existingPath))
+							CopyEntry(existingPath, Path.Combine(rollbackRuntime, name));
+					}
+
+					File.WriteAllText(
+						Path.Combine(rollbackRoot, AppOnlyEntriesFileName),
+						JsonSerializer.Serialize(stageNames),
+						new UTF8Encoding(false));
+
+					try
+					{
+						foreach (string name in stageNames)
+						{
+							string existingPath = Path.Combine(targetRuntime, name);
+							if (File.Exists(existingPath) || Directory.Exists(existingPath))
+								DeleteEntry(existingPath);
+							CopyEntry(Path.Combine(stageRuntime, name), existingPath);
+						}
+
+						File.Copy(stageLauncher, targetLauncher, overwrite: true);
+						return true;
+					}
+					catch (Exception swapEx)
+					{
+						error = swapEx.Message;
+						if (!RestoreRollback(resolvedTarget, rollbackRoot))
+							return false;
+						if (swapEx is IOException or UnauthorizedAccessException && attempt < 5)
+						{
+							Thread.Sleep(300);
+							continue;
+						}
+						return false;
+					}
+				}
 
 				foreach (string entryPath in Directory.EnumerateFileSystemEntries(targetRuntime))
 				{
@@ -260,6 +358,36 @@ internal static class UpdateApplier
 		{
 			Directory.CreateDirectory(targetRuntime);
 
+			string appOnlyMarker = Path.Combine(rollbackRoot, AppOnlyEntriesFileName);
+			if (File.Exists(appOnlyMarker))
+			{
+				string[] touchedNames = JsonSerializer.Deserialize<string[]>(File.ReadAllText(appOnlyMarker, Encoding.UTF8)) ?? [];
+				foreach (string name in touchedNames)
+				{
+					if (string.IsNullOrEmpty(name) || AlwaysPreserved.Contains(name))
+						continue;
+					string targetPath = Path.Combine(targetRuntime, name);
+					if (File.Exists(targetPath) || Directory.Exists(targetPath))
+						DeleteEntry(targetPath);
+				}
+
+				if (Directory.Exists(rollbackRuntime))
+				{
+					foreach (string entryPath in Directory.EnumerateFileSystemEntries(rollbackRuntime))
+					{
+						string name = Path.GetFileName(entryPath);
+						if (AlwaysPreserved.Contains(name))
+							continue;
+						CopyEntry(entryPath, Path.Combine(targetRuntime, name));
+					}
+				}
+
+				if (File.Exists(rollbackLauncher))
+					File.Copy(rollbackLauncher, targetLauncher, overwrite: true);
+				DiscardRollback(resolvedTarget);
+				return true;
+			}
+
 			if (Directory.Exists(rollbackRuntime))
 			{
 				var rollbackNames = Directory.EnumerateFileSystemEntries(rollbackRuntime)
@@ -322,14 +450,17 @@ internal static class UpdateApplier
 			string tempRoot = Path.Combine(runtimeDir, "temp");
 			if (Directory.Exists(tempRoot))
 			{
-				foreach (string dir in Directory.EnumerateDirectories(tempRoot, "OfflineAnswer-Update-Stage-*"))
+				foreach (string pattern in new[] { "OfflineAnswer-Update-Stage-*", "OfflineAnswer-Update-Helper-*" })
 				{
-					try
+					foreach (string dir in Directory.EnumerateDirectories(tempRoot, pattern))
 					{
-						if (Directory.GetLastWriteTimeUtc(dir) < cutoffUtc)
-							Directory.Delete(dir, recursive: true);
+						try
+						{
+							if (Directory.GetLastWriteTimeUtc(dir) < cutoffUtc)
+								Directory.Delete(dir, recursive: true);
+						}
+						catch { }
 					}
-					catch { }
 				}
 			}
 		}

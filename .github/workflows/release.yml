@@ -89,8 +89,13 @@ jobs:
         run: |
           $tag = "v$env:RELEASE_VERSION"
           $setupExe = "dist/OfflineAnswer-Setup-$tag-win-x64.exe"
+          $appZip = "dist/OfflineAnswer-App-$tag.zip"
           $updateZip = "dist/OfflineAnswer-Update-$tag.zip"
           $manifest = "dist/update-manifest.json"
+          $assets = @($setupExe, $updateZip, $manifest)
+          if (Test-Path -LiteralPath $appZip) {
+            $assets += $appZip
+          }
           $notesFile = Join-Path $env:RUNNER_TEMP 'release-notes.md'
           $repo = $env:GITHUB_REPOSITORY
           $notes = @"
@@ -102,13 +107,13 @@ jobs:
             - 🌐 **GitHub 原链**：点击下方 Assets 中的 ``OfflineAnswer-Setup-$tag-win-x64.exe``
           - **已安装用户**：打开程序后将自动检测并更新到 $tag，无需手动下载。
 
-          > ``OfflineAnswer-Update-$tag.zip`` 与 ``update-manifest.json`` 供程序自动更新使用。
+          > ``OfflineAnswer-App-$tag.zip``（依赖未变时的轻量更新包）、``OfflineAnswer-Update-$tag.zip``（全量兜底包）与 ``update-manifest.json`` 供程序自动更新使用。
           "@
           [IO.File]::WriteAllText($notesFile, $notes, [Text.UTF8Encoding]::new($false))
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag $setupExe $updateZip $manifest --clobber
+            gh release upload $tag @assets --clobber
             gh release edit $tag --notes-file $notesFile
           } else {
-            gh release create $tag $setupExe $updateZip $manifest --title "OfflineAnswer $tag" --notes-file $notesFile
+            gh release create $tag @assets --title "OfflineAnswer $tag" --notes-file $notesFile
           }

@@ -104,9 +104,90 @@ function Resolve-IsccPath {
     return $null
 }
 
+$script:ExcludedRuntimeTopDirs = [System.Collections.Generic.HashSet[string]]::new(
+    [string[]]@('model', 'library', 'library-cache', 'temp', 'engine-13045', 'knowledge', 'licenses'),
+    [System.StringComparer]::OrdinalIgnoreCase)
+
+$script:ExcludedRuntimeTopFiles = [System.Collections.Generic.HashSet[string]]::new(
+    [string[]]@(
+        'OfflineAnswer.exe',
+        'OfflineAnswer.dll',
+        'OfflineAnswer.deps.json',
+        'OfflineAnswer.runtimeconfig.json',
+        'build-manifest.json',
+        'AppLogo.ico',
+        'AppLogo.png',
+        'Markdig-LICENSE.txt',
+        '使用说明.md',
+        'update-state.json',
+        'runtime-profile.json',
+        'update-mirrors.json'
+    ),
+    [System.StringComparer]::OrdinalIgnoreCase)
+
+$script:AppLayerTopFiles = @(
+    'OfflineAnswer.exe',
+    'OfflineAnswer.dll',
+    'OfflineAnswer.deps.json',
+    'OfflineAnswer.runtimeconfig.json',
+    'build-manifest.json',
+    'AppLogo.ico',
+    'AppLogo.png',
+    'Markdig-LICENSE.txt',
+    '使用说明.md'
+)
+
+function Get-RuntimeDepsHash([string]$RuntimeDir) {
+    if (-not (Test-Path -LiteralPath $RuntimeDir)) {
+        return ''
+    }
+    $resolvedRoot = [IO.Path]::GetFullPath($RuntimeDir).TrimEnd('\') + '\'
+    $entries = [System.Collections.Generic.List[object]]::new()
+
+    Get-ChildItem -LiteralPath $RuntimeDir -Force | ForEach-Object {
+        if ($_.PSIsContainer) {
+            if ($script:ExcludedRuntimeTopDirs.Contains($_.Name)) {
+                return
+            }
+            Get-ChildItem -LiteralPath $_.FullName -Recurse -File -Force | ForEach-Object {
+                $rel = $_.FullName.Substring($resolvedRoot.Length).Replace('\', '/').ToLowerInvariant()
+                $sha = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+                $entries.Add([pscustomobject]@{ Path = $rel; Sha256 = $sha })
+            }
+        } else {
+            if ($script:ExcludedRuntimeTopFiles.Contains($_.Name)) {
+                return
+            }
+            $rel = $_.FullName.Substring($resolvedRoot.Length).Replace('\', '/').ToLowerInvariant()
+            $sha = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $entries.Add([pscustomobject]@{ Path = $rel; Sha256 = $sha })
+        }
+    }
+
+    if ($entries.Count -eq 0) {
+        return ''
+    }
+
+    $sorted = $entries | Sort-Object -Property Path -CaseSensitive
+    $sb = [System.Text.StringBuilder]::new($entries.Count * 96)
+    foreach ($item in $sorted) {
+        [void]$sb.Append($item.Path).Append(':').Append($item.Sha256).Append("`n")
+    }
+    $sha256 = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = [Text.Encoding]::UTF8.GetBytes($sb.ToString())
+        $hashBytes = $sha256.ComputeHash($bytes)
+        return ([System.BitConverter]::ToString($hashBytes).Replace('-', '')).ToLowerInvariant()
+    }
+    finally {
+        $sha256.Dispose()
+    }
+}
+
 $workRoot = Join-Path ([IO.Path]::GetTempPath()) ("OfflineAnswer-Release-" + [guid]::NewGuid().ToString('N'))
 $baseStage = Join-Path $workRoot 'base'
 $updateStage = Join-Path $workRoot 'update'
+$appStage = Join-Path $workRoot 'app'
 $installerStage = Join-Path $workRoot 'installer'
 
 try {
@@ -143,6 +224,31 @@ try {
         Copy-Item -LiteralPath $engineSrc -Destination (Join-Path $updateStage '.offlineanswer\engine-13045') -Recurse -Force
     }
     Assert-NoForbiddenFiles -StageDir $updateStage -ForbidConfigAndLibrary $true
+
+    # 1b) Build lightweight app-only update stage when engine is not bundled.
+    $runtimeHash = ''
+    if (-not $IncludeEngine) {
+        $runtimeHash = Get-RuntimeDepsHash -RuntimeDir (Join-Path $updateStage '.offlineanswer')
+        if ([string]::IsNullOrWhiteSpace($runtimeHash)) {
+            throw 'Computed runtime_hash for update stage is empty.'
+        }
+        $appRuntime = Join-Path $appStage '.offlineanswer'
+        $null = New-Item -ItemType Directory -Force $appRuntime
+        Copy-Item -LiteralPath (Join-Path $updateStage 'OfflineAnswer.exe') -Destination (Join-Path $appStage 'OfflineAnswer.exe') -Force
+        foreach ($fileName in $script:AppLayerTopFiles) {
+            $srcFile = Join-Path $updateStage ".offlineanswer\$fileName"
+            if (Test-Path -LiteralPath $srcFile) {
+                Copy-Item -LiteralPath $srcFile -Destination (Join-Path $appRuntime $fileName) -Force
+            }
+        }
+        foreach ($dirName in @('knowledge', 'licenses')) {
+            $srcDir = Join-Path $updateStage ".offlineanswer\$dirName"
+            if (Test-Path -LiteralPath $srcDir) {
+                Copy-Item -LiteralPath $srcDir -Destination (Join-Path $appRuntime $dirName) -Recurse -Force
+            }
+        }
+        Assert-NoForbiddenFiles -StageDir $appStage -ForbidConfigAndLibrary $true
+    }
 
     # 2) Optional first-time GitHub installer stage (includes engine-13045 & clean config.json, no model/).
     $needInstallerStage = $IncludeFullInstaller -or $BuildSetupExe
@@ -197,7 +303,7 @@ try {
     }
 
     if ($DryRun) {
-        Write-Host "DryRun audit passed for v$Version (Repo=$Repository, IncludeEngine=$IncludeEngine, IncludeFullInstaller=$IncludeFullInstaller, IncludeNoModelZip=$IncludeNoModelZip, BuildSetupExe=$BuildSetupExe)."
+        Write-Host "DryRun audit passed for v$Version (Repo=$Repository, IncludeEngine=$IncludeEngine, IncludeFullInstaller=$IncludeFullInstaller, IncludeNoModelZip=$IncludeNoModelZip, BuildSetupExe=$BuildSetupExe, RuntimeHash=$runtimeHash)."
         return
     }
 
@@ -241,6 +347,40 @@ try {
         }
     }
 
+    $appZipPath = $null
+    if (-not $IncludeEngine) {
+        $appAssetName = "OfflineAnswer-App-v$Version.zip"
+        $appZipPath = Join-Path $OutputDir $appAssetName
+        New-CleanZipFromDirectory -SourceDir $appStage -ZipPath $appZipPath
+
+        $appInfo = Get-Item -LiteralPath $appZipPath
+        $appSha256 = (Get-FileHash -LiteralPath $appZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        $appDownloadUrl = "https://github.com/$Repository/releases/download/v$Version/$appAssetName"
+        $appEntry = [ordered]@{
+            asset        = $appAssetName
+            url          = $appDownloadUrl
+            sha256       = $appSha256
+            size         = $appInfo.Length
+            runtime_hash = $runtimeHash
+        }
+        if (-not [string]::IsNullOrWhiteSpace($SigningKeyPath)) {
+            $pem = Get-Content -LiteralPath $SigningKeyPath -Raw -Encoding UTF8
+            $ecdsa = [System.Security.Cryptography.ECDsa]::Create()
+            try {
+                $ecdsa.ImportFromPem($pem)
+                $appPayload = "$Version`n$appAssetName`n$appSha256`n$($appInfo.Length)`n$runtimeHash"
+                $appPayloadBytes = [Text.Encoding]::UTF8.GetBytes($appPayload)
+                $appSigBytes = $ecdsa.SignData($appPayloadBytes, [System.Security.Cryptography.HashAlgorithmName]::SHA256)
+                $appEntry.signature = [Convert]::ToBase64String($appSigBytes)
+            }
+            finally {
+                $ecdsa.Dispose()
+            }
+        }
+        $manifest.app_package = $appEntry
+        Write-Host "App package:    $appZipPath ($([math]::Round($appInfo.Length / 1MB, 2)) MB, runtime_hash=$runtimeHash)"
+    }
+
     $manifestPath = Join-Path $OutputDir 'update-manifest.json'
     $utf8NoBom = [Text.UTF8Encoding]::new($false)
     [IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json -Depth 6), $utf8NoBom)
@@ -281,6 +421,9 @@ try {
         $installerInfo = Get-Item -LiteralPath $installerZipPath
         Write-Host "NoModel setup:  $installerZipPath ($([math]::Round($installerInfo.Length / 1MB, 2)) MB)"
         & "$PSScriptRoot/Clean-Outputs.ps1" -ReplacedBy $installerZipPath
+    }
+    if ($appZipPath) {
+        & "$PSScriptRoot/Clean-Outputs.ps1" -ReplacedBy $appZipPath
     }
     & "$PSScriptRoot/Clean-Outputs.ps1" -ReplacedBy $updateZipPath
 }
