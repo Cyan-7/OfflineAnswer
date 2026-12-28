@@ -14,7 +14,7 @@ internal sealed class DocumentLibrary
     private const int ChunkOverlap = 60;
     private const double Bm25K1 = 1.2;
     private const double Bm25B = 0.75;
-    private const string OcrCacheVersion = "v2";
+    private const string OcrCacheVersion = "ppocr-v6-small-v1";
     private const long FullHashLimitBytes = 4L * 1024 * 1024;
     private const int SampleHashChunkBytes = 64 * 1024;
 

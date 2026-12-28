@@ -25,8 +25,6 @@ internal static partial class WindowsOcr
 
 	internal static async Task<string> RecognizePdfAsync(string pdfPath, CancellationToken cancellation)
 	{
-		var engine = CreateEngine()
-			?? throw new InvalidOperationException("Windows OCR 不可用，请检查系统语言包。");
 
 		var storageFile = await StorageFile.GetFileFromPathAsync(pdfPath).AsTask(cancellation).ConfigureAwait(false);
 		var pdf = await PdfDocument.LoadFromFileAsync(storageFile).AsTask(cancellation).ConfigureAwait(false);
@@ -37,25 +35,24 @@ internal static partial class WindowsOcr
 			cancellation.ThrowIfCancellationRequested();
 			using var page = pdf.GetPage(index);
 			using var stream = new InMemoryRandomAccessStream();
-			uint maxDim = OcrEngine.MaxImageDimension;
-			uint width = Math.Min(1550u, maxDim);
-			uint height = Math.Min(2100u, (uint)Math.Max(1, Math.Round(width * page.Size.Height / Math.Max(1, page.Size.Width))));
+			double scale = Math.Min(1550 / Math.Max(1, page.Size.Width), 2100 / Math.Max(1, page.Size.Height));
+			uint width = (uint)Math.Max(1, Math.Round(page.Size.Width * scale));
+			uint height = (uint)Math.Max(1, Math.Round(page.Size.Height * scale));
 			var options = new PdfPageRenderOptions
 			{
+				BitmapEncoderId = BitmapEncoder.PngEncoderId,
 				DestinationWidth = width,
 				DestinationHeight = height
 			};
 			await page.RenderToStreamAsync(stream, options).AsTask(cancellation).ConfigureAwait(false);
 			stream.Seek(0);
-			var decoder = await BitmapDecoder.CreateAsync(stream).AsTask(cancellation).ConfigureAwait(false);
-			using var bitmap = await decoder.GetSoftwareBitmapAsync().AsTask(cancellation).ConfigureAwait(false);
-			var ocr = await engine.RecognizeAsync(bitmap).AsTask(cancellation).ConfigureAwait(false);
-
+			using var reader = new DataReader(stream.GetInputStreamAt(0));
+			var bytes = new byte[checked((int)stream.Size)];
+			await reader.LoadAsync((uint)bytes.Length).AsTask(cancellation).ConfigureAwait(false);
+			reader.ReadBytes(bytes);
+			string pageText = await PaddleOcr.WithFallbackAsync(bytes, cancellation).ConfigureAwait(false);
 			if (index > 0) output.Append('\f');
-			foreach (var line in ocr.Lines)
-			{
-				output.AppendLine(CjkSpaces().Replace(line.Text, string.Empty));
-			}
+			output.Append(pageText);
 		}
 		return output.ToString();
 	}

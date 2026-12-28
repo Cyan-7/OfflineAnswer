@@ -1,0 +1,8 @@
+PP-OCRv6 small, PaddlePaddle (Apache License 2.0)
+Detection model and preprocessing metadata
+https://huggingface.co/PaddlePaddle/PP-OCRv6_small_det_onnx/tree/28fe5895c24fd108c19eb3e8479f4ab385fbfc62
+Recognition model and CTC alphabet
+https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx/tree/b8f84f0b80c529de40b4fbb3544b84fa7233a513
+characters.txt contains the character_dict entries from rec.yml, in original order.
+det.onnx SHA256 D73E0058B7A8086BBD57F3D10B8BCD4FF95363F67E06E2762B5E814FE9C9410E
+rec.onnx SHA256 5435FD747C9E0EFE15A96D0B378D5BD157E9492ED8FD80EDF08F30D02FA24634

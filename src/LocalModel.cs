@@ -596,7 +596,7 @@ internal sealed class LocalModel(string root, AppSettings settings, LibraryIndex
 		File.Exists(Path.Combine(root, "knowledge", "network-textbook.json")) ||
 		File.Exists(Path.Combine(root, "knowledge", "algorithms.json"));
 
-	internal Func<ReadOnlyMemory<byte>, CancellationToken, Task<string>> Recognize { get; init; } = WindowsOcr.RecognizeImageAsync;
+	internal Func<ReadOnlyMemory<byte>, CancellationToken, Task<string>> Recognize { get; init; } = PaddleOcr.WithFallbackAsync;
 
 	internal async Task<(string Text, string? Source)> ScreenshotReferenceAsync(ReadOnlyMemory<byte> bytes,
 		int context, CancellationToken token)
@@ -613,7 +613,7 @@ internal sealed class LocalModel(string root, AppSettings settings, LibraryIndex
 		{
 			recognized = await Recognize(bytes, timeout.Token).WaitAsync(timeout.Token).ConfigureAwait(false);
 			result = string.IsNullOrWhiteSpace(recognized) ? "empty" : "read";
-			if (result != "read") return ("", null);
+			if (result != "read" || recognized.Contains('\uFFFD')) return ("", null);
 			token.ThrowIfCancellationRequested();
 			if (!retrievalEnabled || recognized.Length is < 8 or > 1800)
 			{

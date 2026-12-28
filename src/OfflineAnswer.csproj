@@ -17,19 +17,19 @@
     <PropertyGroup>
       <ApplicationManifest>$(IntermediateOutputPath)app.manifest</ApplicationManifest>
     </PropertyGroup>
-    <WriteLinesToFile File="$(ApplicationManifest)"
-                      Lines="$([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)/app.manifest').Replace('@VERSION@', '$(Version)'))"
-                      Overwrite="true" WriteOnlyWhenDifferent="true" Encoding="UTF-8" />
+    <WriteLinesToFile File="$(ApplicationManifest)" Lines="$([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)/app.manifest').Replace('@VERSION@', '$(Version)'))" Overwrite="true" WriteOnlyWhenDifferent="true" Encoding="UTF-8" />
   </Target>
   <ItemGroup>
     <PackageReference Include="Avalonia" Version="11.3.24" />
     <PackageReference Include="Avalonia.Desktop" Version="11.3.24" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.24" />
+    <Content Include="ocr/*.onnx;ocr/*.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <AvaloniaResource Include="AppLogo.png" />
     <Content Include="AppLogo.ico;AppLogo.png;Markdig-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
       <_Parameter1>Regression</_Parameter1>
     </AssemblyAttribute>
     <PackageReference Include="Markdig" Version="0.41.3" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.23.2" />
   </ItemGroup>
 </Project>

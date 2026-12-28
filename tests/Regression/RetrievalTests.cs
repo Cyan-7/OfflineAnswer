@@ -127,7 +127,26 @@ internal static class RetrievalTests
             value, local: true, conciseVision: true);
         if (!JsonSerializer.SerializeToElement(prompt)[0].GetProperty("content").GetString()!.Contains("按截图中的选项内容"))
             throw new Exception("Missing option order warning");
-        Console.WriteLine("Strict question retrieval passed.");
+        // Render a two-page PDF to exercise the actual page renderer, OCR and page boundary.
+        string pdf = Path.Combine(f.Library, "ocr.pdf");
+        using (var stream = File.Create(pdf))
+        using (var document = SKDocument.CreatePdf(stream))
+        {
+            foreach (string text in new[] { "Document page one", "Document page two" })
+            {
+                var page = document.BeginPage(650, 450);
+                using var paint = new SKPaint { Color = SKColors.Black, IsAntialias = true };
+                using var font = new SKFont(SKTypeface.Default, 28);
+                page.DrawText(text, 30, 60, font, paint);
+                document.EndPage();
+            }
+            document.Close();
+        }
+        string[] pages = (await WindowsOcr.RecognizePdfAsync(pdf, default)).Split('\f');
+        if (pages.Length != 2 || !pages[0].Contains("one", StringComparison.OrdinalIgnoreCase) ||
+            !pages[1].Contains("two", StringComparison.OrdinalIgnoreCase))
+            throw new Exception("PDF OCR page order: " + string.Join(" | ", pages));
+        Console.WriteLine("Strict question retrieval and PDF OCR passed.");
     }
 
     private static byte[] Render(string text)
@@ -194,6 +213,8 @@ internal static class RetrievalTests
             (6,"高响应比","低响应比"),(9,"动态建立","静态建立"),(12,"删除","创建"),(13,"读写","删除"),(14,"段式","页式"),
             (17,"随机","顺序"),(18,"最容易","最难"),(21,"打开","关闭"),(23,"随机","顺序"),(24,"增加","减少"),
             (24,"105","106"),(24,"35，45","45，35"),(25,"32 位","16 位"),(25,"32 位，其中段号占 8","8 位，其中段号占 32"),(25,"8 位","18 位")];
+        bool paddle = Environment.GetEnvironmentVariable("OA_AUDIT_OCR") == "paddle";
+        var times = new List<double>();
         int negatives = 0, numbered = 0, plain = 0, shuffled = 0;
         for (int id = 1; id <= 25; id++)
         {
@@ -219,10 +240,13 @@ internal static class RetrievalTests
             foreach (var test in bad) { await f.Check(test); negatives++; }
             async Task<int> Read(string text, bool reject = false)
             {
-                string ocr = await WindowsOcr.RecognizeImageAsync(Render(text), default);
+                var bytes = Render(text);
+                var timer = System.Diagnostics.Stopwatch.StartNew();
+                string ocr = paddle ? await PaddleOcr.ReadAsync(bytes, default) : await WindowsOcr.RecognizeImageAsync(bytes, default);
+                times.Add(timer.Elapsed.TotalMilliseconds);
                 string result = await f.Image(ocr);
                 if (result.Length > 0 && (reject || result != expected)) throw new Exception($"Wrong OCR match at {id}");
-                if (result.Length == 0 && text == normal) Console.WriteLine($"OCR miss {id}");
+                if (result.Length == 0 && text == normal) Console.WriteLine($"OCR miss {id}" + (Environment.GetEnvironmentVariable("OA_OCR_DETAIL") == "1" ? "\n" + ocr : ""));
                 return result.Length == 0 ? 0 : 1;
             }
             foreach (var test in bad) await Read(test, true);
@@ -230,6 +254,6 @@ internal static class RetrievalTests
             plain += await Read(Regex.Replace(normal, @"^\d+\. ", ""));
             shuffled += await Read(rotated);
         }
-        Console.WriteLine($"Both paths: 25/25 normal, 25/25 shuffled, 0/{negatives} false hits. Windows OCR: 0/{negatives} false hits, numbered {numbered}, unnumbered {plain}, shuffled {shuffled} of 25.");
+        Console.WriteLine($"Both paths: 25/25 normal, 25/25 shuffled, 0/{negatives} false hits. {(paddle ? "Paddle" : "Windows")} OCR (cold {times[0]:F0} ms, warm p95 {times.Skip(1).Order().ElementAt((int)((times.Count-1)*0.95)):F0} ms): 0/{negatives} false hits, numbered {numbered}, unnumbered {plain}, shuffled {shuffled} of 25.");
     }
 }
