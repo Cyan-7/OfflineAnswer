@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using System;
 using System.IO;
 using System.Text;
@@ -15,6 +17,7 @@ internal static partial class AppLog
 	internal static readonly string RuntimeDirectory = ResolveRuntimeDirectory();
 	private static readonly string PathOnUsb = Path.Combine(LaunchDirectory, "OfflineAnswer.log");
 	private static readonly object WriteLock = new();
+	private static string? checkedPath;
 	private static readonly string UserProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
 	private static string ResolveDirectory()
@@ -89,42 +92,62 @@ internal static partial class AppLog
 		return text;
 	}
 
-	private static void RotateIfNeeded()
+	private static readonly string Session = Guid.NewGuid().ToString("N")[..12];
+	internal static readonly AsyncLocal<string?> Request = new();
+	private static readonly JsonSerializerOptions Json = new()
 	{
-		var info = new FileInfo(PathOnUsb);
-		if (!info.Exists || info.Length < MaxLogBytes) return;
+		PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
+		DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+		Converters = { new JsonStringEnumConverter() }
+	};
 
-		for (int i = MaxArchives; i >= 1; i--)
-		{
-			string target = $"{PathOnUsb}.{i}";
-			if (i == MaxArchives && File.Exists(target))
-			{
-				File.Delete(target);
-				continue;
-			}
-			string src = i == 1 ? PathOnUsb : $"{PathOnUsb}.{i - 1}";
-			if (File.Exists(src))
-				File.Move(src, target, overwrite: true);
-		}
-	}
+	internal static void Failure(string name, Exception error) =>
+		Event(name, new { error = error.GetType().Name, error.HResult,
+			http = (int?)(error as HttpRequestException)?.StatusCode,
+			engineFault = (error as EngineStartException)?.Fault });
 
-	internal static void Write(string message)
+	// Only pass explicitly selected diagnostic fields. Never serialize exception
+	// messages, user content, settings, engine output or complete request objects.
+	internal static void Event(string name, object? data = null) => At(PathOnUsb, name, data);
+
+	internal static void At(string path, string name, object? data = null)
 	{
 		try
 		{
-			string clean = Sanitize(message);
+			string line = JsonSerializer.Serialize(new
+			{
+				schema = 1, utc = DateTimeOffset.UtcNow, app = AppVersion.CurrentText,
+				build = typeof(AppLog).Assembly.ManifestModule.ModuleVersionId.ToString("N")[..12],
+				session = Session, request = Request.Value, kind = name, data
+			}, Json);
 			lock (WriteLock)
 			{
-				RotateIfNeeded();
-				File.AppendAllText(PathOnUsb, $"{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz} {clean}{Environment.NewLine}", Encoding.UTF8);
+				if (checkedPath != path)
+				{
+					// Legacy free-form logs can contain filenames and paths. Keep
+					// them locally but never mix them into a new shareable file.
+					if (File.Exists(path))
+					{
+						int first;
+						using (var input = new StreamReader(path, Encoding.UTF8)) first = input.Peek();
+						if (first >= 0 && first != '{')
+							File.Move(path, path + ".legacy-" + Guid.NewGuid().ToString("N")[..12]);
+					}
+					checkedPath = path;
+				}
+				if (new FileInfo(path) is { Exists: true, Length: >= MaxLogBytes })
+				{
+					for (int i = MaxArchives; i >= 1; i--)
+					{
+						string src = i == 1 ? path : $"{path}.{i - 1}";
+						if (File.Exists(src)) File.Move(src, $"{path}.{i}", overwrite: true);
+					}
+				}
+				File.AppendAllText(path, line + Environment.NewLine, new UTF8Encoding(false));
 			}
 		}
-		catch (IOException)
-		{
-		}
-		catch (UnauthorizedAccessException)
-		{
-		}
+		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException
+			or NotSupportedException or ArgumentException or InvalidOperationException) { }
 	}
 
 	[GeneratedRegex(@"Bearer\s+[A-Za-z0-9._\-]+", RegexOptions.IgnoreCase)]

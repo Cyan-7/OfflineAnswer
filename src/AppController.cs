@@ -36,7 +36,7 @@ internal sealed class AppController : IDisposable
 	private bool disposed;
 
 	internal bool RestartRequested { get; private set; }
-	internal string HardwareSummary => provider is LocalProvider local ? local.Model.CurrentPlan.Summary : "";
+	internal string HardwareSummary => provider is LocalProvider local ? local.Model.HardwareSummary : "";
 	private bool CanApplyUpdateNow =>
 		!disposed
 		&& !applyingUpdate
@@ -86,7 +86,7 @@ internal sealed class AppController : IDisposable
 			if (settings.ShowInferenceDot)
 				EnsureBeadWindow();
 
-			AppLog.Write("后台工具已启动（Avalonia 11 + Skia）。");
+			AppLog.Event("session_start", new { os = Environment.OSVersion.Version.Build, settings.OnlineMode, settings.RetrievalEnabled, settings.Threads, settings.GpuMode });
 			UpdateStateStore.MarkHealthy(AppLog.RuntimeDirectory, AppVersion.CurrentText);
 			UpdateApplier.CleanupStaleTempDirs(AppLog.RuntimeDirectory);
 			if (UpdateConfig.ShouldRunAutoUpdate(disableAutoUpdate))
@@ -106,14 +106,13 @@ internal sealed class AppController : IDisposable
 				{
 					status = $"正在下载模型 {settings.ActiveModelProfile.Name}";
 					host.UpdateTrayTooltip($"离线答题 · {status}");
-					AppLog.Write($"未检测到本地模型，开始自动从国内镜像下载默认模型 {settings.ActiveModel}。");
 					_ = AutoInstallStartupModelAsync(settings.ActiveModel);
 				}
 				else
 				{
 					status = anyLocalInstalled ? "缺少本地模型" : "未安装本地模型";
 					host.UpdateTrayTooltip($"离线答题 · {status}");
-					AppLog.Write($"当前模型文件缺失：{settings.ActiveModel}");
+					AppLog.Event("model_missing");
 				}
 			}
 			else
@@ -231,7 +230,6 @@ internal sealed class AppController : IDisposable
 		case HotkeyAction.Answer:
 			if (!busy && !capturing)
 			{
-				AppLog.Write("已触发答题快捷键。");
 				_ = ExecuteWorkflowAsync(
 					(onCap, token) => workflow.RunAsync(binding, onCap, token, directSource: null),
 					"处理失败，请检查题目和模型后重试。");
@@ -242,7 +240,6 @@ internal sealed class AppController : IDisposable
 				_ = CaptureAndAnswerAsync(binding);
 			break;
 		case HotkeyAction.Restart:
-			AppLog.Write("已触发重启快捷键。");
 			CloseApplication(restart: true);
 			break;
 		case HotkeyAction.Exit:
@@ -353,7 +350,7 @@ internal sealed class AppController : IDisposable
 		}
 		catch (Exception error)
 		{
-			AppLog.Write($"启动自动更新安装进程失败：{error.Message}");
+			AppLog.Failure("update_launch_failed", error);
 			applyingUpdate = false;
 			updateStatusText = "更新未能安装，已保留当前版本";
 			status = previousStatus;
@@ -433,7 +430,6 @@ internal sealed class AppController : IDisposable
 			}
 			picker.Refresh();
 			answerWindow?.UpdateHint();
-			if (!fromTrayQuickSwitch) AppLog.Write("设置已热更新。");
 			return null;
 		}
 
@@ -507,7 +503,7 @@ internal sealed class AppController : IDisposable
 		catch (OperationCanceledException) { }
 		catch (Exception error)
 		{
-			AppLog.Write($"截图失败：{error.Message}");
+			AppLog.Failure("capture_failed", error);
 			if (!disposed)
 			{
 				workflow.Fail("截图失败，请重新框选题目。");
@@ -538,6 +534,9 @@ internal sealed class AppController : IDisposable
 	{
 		if (busy || capturing || disposed) return;
 		busy = true;
+		AppLog.Request.Value = Guid.NewGuid().ToString("N")[..12];
+		var workflowTime = System.Diagnostics.Stopwatch.StartNew();
+		bool online = settings.OnlineMode;
 		SetUnreadAlert(null);
 		trayMenu?.UpdateStatus("正在答题");
 		using var timeout = CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token);
@@ -559,7 +558,7 @@ internal sealed class AppController : IDisposable
 		{
 			failed = true;
 			workflow.Fail(error.Message);
-			AppLog.Write(error.Message);
+			AppLog.Failure("answer_unavailable", error);
 		}
 		catch (Exception ex)
 		{
@@ -567,12 +566,15 @@ internal sealed class AppController : IDisposable
 			workflow.Fail(ex is InvalidOperationException && ex.Message.StartsWith("所选文字超过")
 				? ex.Message
 				: fallbackError);
-			AppLog.Write("处理失败。" + (settings.OnlineMode ? ex.GetType().Name : ex.Message));
+			AppLog.Failure("workflow_failed", ex);
 		}
 		finally
 		{
 			var view = workflow.View;
 			bool windowVisible = answerWindow?.IsVisible == true;
+			AppLog.Event("workflow", new { online, elapsedMs = workflowTime.ElapsedMilliseconds, failed,
+				timeout = timeout.IsCancellationRequested && !shutdown.IsCancellationRequested, view.Phase, view.Delivery });
+			AppLog.Request.Value = null;
 			if (!windowVisible)
 			{
 				if (failed || view.Phase == AnswerPhase.Failed)
@@ -623,7 +625,7 @@ internal sealed class AppController : IDisposable
 			}
 			catch (Exception error)
 			{
-				AppLog.Write($"释放旧模型时出错：{error.Message}");
+				AppLog.Failure("dispose_failed", error);
 			}
 		}
 		if (active != provider || token.IsCancellationRequested)
@@ -639,11 +641,11 @@ internal sealed class AppController : IDisposable
 		catch (Exception error)
 		{
 			if (active != provider || disposed) return;
-			AppLog.Write("模型启动失败。" + error.Message);
+			AppLog.Failure("warmup_failed", error);
 
 			if (allowRollback && previousSettings != null)
 			{
-				AppLog.Write("正在回滚至上一份可用配置。");
+				AppLog.Event("config_rollback");
 				try
 				{
 					var restored = CreateProvider(previousSettings);
@@ -663,7 +665,7 @@ internal sealed class AppController : IDisposable
 				}
 				catch (Exception rollbackError)
 				{
-					AppLog.Write($"回滚失败：{rollbackError.Message}");
+					AppLog.Failure("rollback_failed", rollbackError);
 				}
 			}
 
@@ -677,12 +679,11 @@ internal sealed class AppController : IDisposable
 			if (allowRollback)
 			{
 				try { activeSettings.Save(AppSettings.ConfigPath); }
-				catch (Exception error) { AppLog.Write($"写入配置失败：{error.Message}"); }
+				catch (Exception error) { AppLog.Failure("config_save_failed", error); }
 			}
 			status = SupportsScreenshots(settings) && host.ScreenshotBinding == null ? "截图键不可用" : "已就绪";
 			Dispatcher.UIThread.Post(() => { if (!busy) trayMenu?.UpdateStatus(DisplayStatus); });
 			if (unreadAlert == null) host.UpdateTrayTooltip("离线答题");
-			AppLog.Write("模型已就绪。");
 		}
 	}
 
@@ -809,7 +810,7 @@ internal sealed class AppController : IDisposable
 			{
 				AppSettings next = settings with { ActiveModel = fallback.File };
 				try { next.Save(AppSettings.ConfigPath); }
-				catch (Exception saveError) { AppLog.Write($"保存配置失败：{saveError.Message}"); }
+				catch (Exception saveError) { AppLog.Failure("config_save_failed", saveError); }
 
 				IAnswerProvider previous = provider;
 				settings = next;

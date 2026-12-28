@@ -26,7 +26,7 @@ internal sealed partial class CourseAnswerBank
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
         {
-            AppLog.Write($"课程原题索引无法读取。{error.Message}");
+            AppLog.Failure("bank_read_failed", error);
         }
     }
 

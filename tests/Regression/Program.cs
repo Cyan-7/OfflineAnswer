@@ -454,6 +454,7 @@ await OnlineTests.Run();
 
 // 10. Provider invariants and local data checks.
 await AnswerTests.Run();
+await AdaptiveTests.Run();
 await PresentationTests.Run();
 RunModelFreeSelfTests();
 

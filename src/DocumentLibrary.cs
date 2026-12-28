@@ -68,7 +68,7 @@ internal sealed class DocumentLibrary
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException)
                 {
-                    AppLog.Write($"资料目录暂不可用。{error.Message}");
+                    AppLog.Failure("library_unavailable", error);
                 }
 
                 // Wait for FileSystemWatcher event or 30s safety sweep.
@@ -82,7 +82,7 @@ internal sealed class DocumentLibrary
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            AppLog.Write($"资料目录无法创建。{error.Message}");
+            AppLog.Failure("library_create_failed", error);
         }
     }
 
@@ -145,7 +145,7 @@ internal sealed class DocumentLibrary
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException
                     or InvalidDataException or System.Xml.XmlException or System.ComponentModel.Win32Exception)
                 {
-                    AppLog.Write($"资料暂未编入索引：{file.Name}。{error.Message}");
+                    AppLog.Failure("index_failed", error);
                     failures[file.FullName] = new(length, writeTime, DateTime.UtcNow.AddMinutes(2));
                     continue;
                 }
@@ -156,7 +156,6 @@ internal sealed class DocumentLibrary
                 files[file.FullName] = new(length, writeTime, passages, cachePath);
                 if (!string.Equals(previousCache, cachePath, StringComparison.OrdinalIgnoreCase))
                     DeleteCacheIfUnused(previousCache);
-                AppLog.Write($"资料索引：{file.Name}，{passages.Length} 个片段。");
                 changed = true;
             }
             if (changed)
@@ -244,7 +243,6 @@ internal sealed class DocumentLibrary
                 && file.Name.Contains("第8版", StringComparison.Ordinal)
                 && new FileInfo(Path.Combine(runtime, "knowledge", "network-textbook.json")).Exists)
             {
-                AppLog.Write("第 8 版教材使用随包的预处理索引。");
                 return ([], null);
             }
             return await IndexPdfAsync(file, cancellation).ConfigureAwait(false);

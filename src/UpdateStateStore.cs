@@ -60,7 +60,7 @@ internal static class UpdateStateStore
 		}
 		catch (Exception error) when (error is IOException or UnauthorizedAccessException)
 		{
-			AppLog.Write($"写入更新状态失败：{error.Message}");
+			AppLog.Failure("update_state_failed", error);
 		}
 		finally
 		{
@@ -121,6 +121,5 @@ internal static class UpdateStateStore
 			Phase = "completed",
 			UpdatedAtUtc = DateTimeOffset.UtcNow.ToString("o")
 		});
-		AppLog.Write($"已成功更新至版本 v{currentVersion}。");
 	}
 }

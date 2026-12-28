@@ -60,7 +60,7 @@ internal sealed class LibraryIndexService : IDisposable
 					{
 						try { await task.ConfigureAwait(false); }
 						catch (OperationCanceledException) { }
-						catch (Exception ex) { AppLog.Write($"停止资料索引时出错：{ex.Message}"); }
+						catch (Exception ex) { AppLog.Failure("index_stop_failed", ex); }
 					}
 					cts?.Dispose();
 				}
@@ -103,7 +103,7 @@ internal sealed class LibraryIndexService : IDisposable
 		{
 			try { await task.WaitAsync(timeout).ConfigureAwait(false); }
 			catch (OperationCanceledException) { }
-			catch (TimeoutException) { AppLog.Write("资料索引停止超时，将在后台退出。"); }
+			catch (TimeoutException) { AppLog.Event("index_stop_timeout"); }
 		}
 	}
 

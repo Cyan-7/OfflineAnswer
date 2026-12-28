@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 
@@ -15,17 +16,21 @@ internal sealed record SseStreamResult(
 	string Content,
 	SseFinishStatus Status,
 	string? FinishReason,
-	bool SawDoneMarker);
+	bool SawDoneMarker,
+	InferenceMetrics Metrics);
 
 internal static class SseChatStream
 {
 	internal static async Task<SseStreamResult> ReadAsync(
 		Stream stream,
 		Func<AnswerChunk, ValueTask>? emit,
-		CancellationToken token)
+		CancellationToken token,
+		long requestStart = 0, InferenceMetrics? measurement = null)
 	{
 		using var reader = new StreamReader(stream);
 		var buffer = new StringBuilder();
+		var metrics = measurement ?? new InferenceMetrics();
+		long started = requestStart != 0 ? requestStart : Stopwatch.GetTimestamp();
 		string? finishReason = null;
 		bool sawDone = false;
 		bool thinkingNotified = false;
@@ -43,6 +48,8 @@ internal static class SseChatStream
 			if (data.Length == 0) continue;
 
 			using var json = JsonDocument.Parse(data);
+			// llama-server can put usage and timings in a separate, empty choices chunk.
+			if (requestStart != 0) metrics.ReadTimings(json.RootElement);
 			if (!json.RootElement.TryGetProperty("choices", out var choices)
 				|| choices.ValueKind != JsonValueKind.Array)
 			{
@@ -61,17 +68,24 @@ internal static class SseChatStream
 
 			if (choice.TryGetProperty("delta", out var delta) && delta.ValueKind == JsonValueKind.Object)
 			{
-				if (!thinkingNotified && delta.TryGetProperty("reasoning_content", out var reasoning)
-					&& reasoning.ValueKind == JsonValueKind.String && !string.IsNullOrEmpty(reasoning.GetString()))
+				if (delta.TryGetProperty("reasoning_content", out var reasoning)
+					&& reasoning.ValueKind == JsonValueKind.String && reasoning.GetString() is { Length: > 0 } thought)
 				{
-					thinkingNotified = true;
-					if (emit != null)
+					metrics.ThinkingChars += thought.Length;
+					metrics.FirstTokenMs ??= Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+					if (!thinkingNotified && emit != null)
 						await emit(new AnswerChunk(Stage: "思考中")).ConfigureAwait(false);
+					thinkingNotified = true;
 				}
 				if (delta.TryGetProperty("content", out var content)
 					&& content.ValueKind == JsonValueKind.String
 					&& content.GetString() is { Length: > 0 } part)
 				{
+					if (!string.IsNullOrWhiteSpace(part))
+					{
+						metrics.FirstAnswerMs ??= Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+						metrics.FirstTokenMs ??= metrics.FirstAnswerMs;
+					}
 					buffer.Append(part);
 					if (emit != null)
 					{
@@ -96,6 +110,7 @@ internal static class SseChatStream
 			{ Length: > 0 } => SseFinishStatus.OtherReason,
 			_ => SseFinishStatus.Incomplete
 		};
-		return new SseStreamResult(buffer.ToString(), status, finishReason, sawDone);
+		metrics.TotalMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+		return new SseStreamResult(buffer.ToString(), status, finishReason, sawDone, metrics);
 	}
 }

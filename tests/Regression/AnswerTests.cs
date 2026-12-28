@@ -33,10 +33,19 @@ internal static class AnswerTests
 		foreach (var file in new[] { AppSettings.SmallModel, AppSettings.DefaultModel })
 		{
 			using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(3));
-			using var model = new LocalModel(RuntimeDirectory, new AppSettings { ActiveModel = file, RetrievalEnabled = false });
-			var answer = await AnswerStream.CollectAsync(model.StreamAsync(image, cts.Token), cts.Token);
-			Console.WriteLine($"{file}: {answer}");
-			if (!answer.Contains("56")) failures.Add(file);
+			var temp = Directory.CreateTempSubdirectory("oa-vision-");
+			try
+			{
+				using var model = new LocalModel(RuntimeDirectory, new AppSettings { ActiveModel = file, RetrievalEnabled = false })
+				{
+					Profiles = new(temp.FullName)
+				};
+				await model.WaitUntilReadyAsync(cts.Token);
+				var answer = await AnswerStream.CollectAsync(model.StreamAsync(image, cts.Token), cts.Token);
+				Console.WriteLine($"{file} ({model.HardwareSummary}): {answer}");
+				if (!answer.Contains("56")) failures.Add(file);
+			}
+			finally { temp.Delete(true); }
 		}
 		if (failures.Count > 0) throw new Exception("Screenshot calculation failed for " + string.Join(", ", failures));
 	}
@@ -84,12 +93,25 @@ internal static class AnswerTests
 			content[1].GetProperty("image_url").GetProperty("url").GetString() != "data:image/png;base64,AQID")
 			throw new Exception("Vision must receive original pixels and text in a single request");
 
+		var tuned = new Replies(("stop", "complete"));
+		using (var client = new HttpClient(tuned))
+			await LocalInference.RunAsync(client, new Uri("http://127.0.0.1/"), "model", 4096, new(longInput), "",
+				_ => ValueTask.CompletedTask, default, reasoningBudget: 288);
+		var req = tuned.Requests.Single();
+		if (req.GetProperty("reasoning_budget_tokens").GetInt32() != 288 || req.GetProperty("temperature").GetDouble() != 0 ||
+			req.GetProperty("max_tokens").GetInt32() != 4096 || !req.GetProperty("chat_template_kwargs").GetProperty("enable_thinking").GetBoolean() ||
+			req.GetProperty("messages")[1].GetProperty("content").GetString() != longInput)
+			throw new Exception("Tuning disabled thinking, shortened the input or clipped the answer allowance");
+
 		foreach (var first in new[] { ("length", "partial"), ("stop", "  ") })
 		{
 			var retry = new Replies(first, ("stop", "complete"));
 			if (await Ask(retry, new(broadcast), "untrusted") != "complete" || retry.Requests.Count != 2)
 				throw new Exception("Incomplete draft or duplicate leaked");
-			if (retry.Requests[1].GetProperty("messages")[1].GetProperty("content").GetString() != broadcast ||
+			if (retry.Requests[0].GetProperty("reasoning_budget_tokens").GetInt32() != 1024 ||
+				!retry.Requests[0].GetProperty("stream_options").GetProperty("include_usage").GetBoolean() ||
+				retry.Requests[1].GetProperty("reasoning_budget_tokens").GetInt32() != 0 ||
+				retry.Requests[1].GetProperty("messages")[1].GetProperty("content").GetString() != broadcast ||
 				retry.Requests[1].GetProperty("chat_template_kwargs").GetProperty("enable_thinking").GetBoolean())
 				throw new Exception("Retry did not release optional context");
 		}

@@ -200,13 +200,6 @@ internal sealed class Win32MessageHost : IDisposable
 			RegisterAvailable((int)HotkeyAction.Screenshot, "截图", [shot]);
 		}
 
-		string screenshotLog = registered.GetValueOrDefault((int)HotkeyAction.Screenshot)?.Label
-			?? (enableScreenshot ? "未注册" : "未启用");
-		AppLog.Write(
-			$"热键已注册。答题 {registered.GetValueOrDefault((int)HotkeyAction.Answer)?.Label ?? "未注册"}，" +
-			$"截图 {screenshotLog}，" +
-			$"重启 {registered.GetValueOrDefault((int)HotkeyAction.Restart)?.Label ?? "未注册"}，" +
-			$"退出 {registered.GetValueOrDefault((int)HotkeyAction.Exit)?.Label ?? "未注册"}。");
 		HotkeysChanged?.Invoke();
 	}
 
@@ -225,7 +218,7 @@ internal sealed class Win32MessageHost : IDisposable
 		{
 			if (!NativeMethods.RegisterHotKey(Handle, id, binding.Modifiers | NoRepeat, (uint)binding.Key))
 			{
-				AppLog.Write($"恢复快捷键 {binding.Label} 失败（Windows 错误 {Marshal.GetLastWin32Error()}）。");
+				AppLog.Event("hotkey_restore_failed", new { win32 = Marshal.GetLastWin32Error() });
 				failed.Add(id);
 			}
 		}
@@ -256,7 +249,7 @@ internal sealed class Win32MessageHost : IDisposable
 		HotkeyBinding? binding = HotkeyBinding.Parse(configured);
 		if (binding is null)
 		{
-			AppLog.Write($"快捷键配置无效：{configured}。使用默认快捷键。");
+			AppLog.Event("hotkey_invalid");
 			return fallbacks;
 		}
 		return fallbacks.Where(item => item.Key != binding.Key || item.Modifiers != binding.Modifiers)
@@ -275,7 +268,7 @@ internal sealed class Win32MessageHost : IDisposable
 			}
 			error = Marshal.GetLastWin32Error();
 		}
-		AppLog.Write($"{action}快捷键注册失败（Windows 错误 {error}）。");
+		AppLog.Event("hotkey_registration_failed", new { win32 = error });
 	}
 
 	private void UnregisterAll()

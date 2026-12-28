@@ -30,7 +30,7 @@ internal sealed record AnswerPresentation(string Plain, IReadOnlyList<AnswerBloc
 		}
 		catch (Exception ex) when (ex is not OutOfMemoryException)
 		{
-			AppLog.Write($"排版失败，保留原文（{ex.GetType().Name}）。");
+			AppLog.Failure("render_failed", ex);
 			return Literal(raw);
 		}
 	}

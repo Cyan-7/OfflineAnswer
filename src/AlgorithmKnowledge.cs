@@ -47,7 +47,7 @@ internal sealed class AlgorithmKnowledge
 		}
 		catch (Exception ex) when (((ex is IOException || ex is UnauthorizedAccessException || ex is JsonException) ? 1 : 0) != 0)
 		{
-			AppLog.Write("离线算法知识库无法读取，改用模型直接作答。");
+			AppLog.Event("knowledge_unavailable");
 			cards = Array.Empty<Card>();
 		}
 	}

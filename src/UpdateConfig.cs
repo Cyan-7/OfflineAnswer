@@ -75,7 +75,6 @@ internal static class UpdateConfig
 		string targetRepo = repository ?? DefaultRepository;
 		if (IsPlaceholderRepository(targetRepo))
 		{
-			AppLog.Write("自动更新仓库地址仍为占位符，本次跳过更新检查。");
 			return false;
 		}
 
@@ -218,7 +217,7 @@ internal static class UpdateConfig
 		}
 		catch (Exception error) when (error is IOException or UnauthorizedAccessException)
 		{
-			AppLog.Write($"保存更新镜像缓存失败：{error.Message}");
+			AppLog.Failure("mirror_cache_failed", error);
 		}
 		finally
 		{

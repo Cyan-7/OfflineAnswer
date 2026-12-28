@@ -39,4 +39,5 @@
 
 # Logs & temporary files
 *.log
+/OfflineAnswer.log.*
 *.tmp

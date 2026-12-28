@@ -243,7 +243,6 @@ internal sealed class ModelManager : IDisposable
 		}
 
 		states.TryRemove(modelFile, out _);
-		AppLog.Write($"已卸载本地模型 {modelFile}。");
 		CatalogChanged?.Invoke();
 		return null;
 	}
@@ -305,7 +304,6 @@ internal sealed class ModelManager : IDisposable
 			}
 
 			PublishState(new ModelTransferState(spec.ModelFile, ModelTransferPhase.Idle, spec.TotalBytes, spec.TotalBytes, 0, null, null, null));
-			AppLog.Write($"模型 {spec.DisplayName} 已安装完成。");
 			CatalogChanged?.Invoke();
 			return true;
 		}
@@ -326,7 +324,7 @@ internal sealed class ModelManager : IDisposable
 		catch (Exception error)
 		{
 			long completed = ComputeCompletedBytes(modelDir, spec);
-			AppLog.Write($"下载模型 {spec.DisplayName} 失败：{error.Message}");
+			AppLog.Failure("model_download_failed", error);
 			PublishState(new ModelTransferState(
 				spec.ModelFile,
 				ModelTransferPhase.Failed,
@@ -531,7 +529,7 @@ internal sealed class ModelManager : IDisposable
 
 							if (sessionWatch.Elapsed >= speedGracePeriod && speed < minBytesPerSecond)
 							{
-								AppLog.Write($"模型镜像 {mirrorName} 下载过慢（{ModelCatalog.FormatSpeed(speed)}），切换备用镜像续传。");
+								AppLog.Event("model_download_slow", new { bytesPerSecond = speed });
 								await file.FlushAsync(token).ConfigureAwait(false);
 								abortedMirror = true;
 								break;
@@ -561,7 +559,7 @@ internal sealed class ModelManager : IDisposable
 					if (await VerifyAndCommitAsync(spec, artifact, partPath, finalPath, priorCompletedBytes, totalPackageBytes, token).ConfigureAwait(false))
 						return true;
 
-					AppLog.Write($"模型文件 {artifact.LocalFileName} SHA-256 校验失败（镜像 {mirrorName}），尝试备用镜像。");
+					AppLog.Event("model_verify_failed");
 					TryDeleteFile(partPath);
 				}
 				break;

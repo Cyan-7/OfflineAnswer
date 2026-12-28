@@ -89,7 +89,6 @@ internal static class NativeGlassWindow
 			{
 				Win32Platform.ApplyNativeWindowBackdrop(hwnd, rounded);
 			}
-			AppLog.Write($"{window.GetType().Name} 透明材质：{window.ActualTransparencyLevel}");
 		};
 	}
 

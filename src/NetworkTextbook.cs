@@ -35,7 +35,7 @@ internal sealed partial class NetworkTextbook
 		{
 			entries = Array.Empty<Entry>();
 			postings.Clear();
-			AppLog.Write("计算机网络教材索引无法读取，改用模型直接作答。");
+			AppLog.Event("textbook_unavailable");
 		}
 	}
 

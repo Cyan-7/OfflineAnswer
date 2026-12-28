@@ -1,115 +1,52 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 
 namespace OfflineAnswer;
 
-internal enum AccelerationTier
-{
-	CpuOnly,
-	ConstrainedVram,
-	HighVram
-}
+internal enum AccelerationTier { CpuOnly, ConstrainedVram, HighVram, SafeGpu }
 
 internal sealed record GpuProbe(
-	string Name,
-	uint VendorId,
-	long TotalVramMiB,
-	long FreeVramMiB,
-	bool IsDiscrete)
+	string Name, uint VendorId, long TotalVramMiB, long FreeVramMiB, bool IsDiscrete,
+	long SharedMiB = 0, uint DeviceId = 0, ulong Driver = 0, long BudgetMiB = 0,
+	bool Measured = true, string Device = "auto")
 {
-	internal long SafeVramMiB => Math.Max(0, FreeVramMiB - HardwareProfile.DesktopMarginMiB);
+	internal long Margin => Measured ? HardwareProfile.DesktopMarginMiB : 896;
+	internal long SafeVramMiB => Math.Max(0, FreeVramMiB - Margin);
 }
 
 internal sealed record InferencePlan(
-	AccelerationTier Tier,
-	bool UseGpu,
-	string DeviceArg,
-	string GpuLayers,
-	string FlashAttn,
-	bool UseFit,
-	int FitTargetMiB,
-	int FitCtx,
-	bool QuantizeKvCache,
-	bool OffloadMmproj,
-	bool LazyMmproj,
-	bool PreloadInMemory,
-	int EffectiveContextSize,
-	string Summary)
+	AccelerationTier Tier, string DeviceArg, string GpuLayers, string FlashAttn,
+	int FitTargetMiB, string CacheK, string CacheV, bool OffloadMmproj, bool LazyMmproj,
+	bool PreloadInMemory, int EffectiveContextSize, string Summary,
+	int DecodeThreads = 1, int BatchThreads = 1, int QualityFloor = 256)
 {
+	internal bool UseGpu => Tier != AccelerationTier.CpuOnly;
+	internal bool QuantizeKvCache => CacheK == "q8_0" && CacheV == "q8_0";
+
 	internal string[] BuildExtraArgs(bool hasMmproj, bool includeMmproj)
 	{
-		var args = new List<string>();
-		if (!UseGpu)
+		List<string> args = ["--n-gpu-layers", GpuLayers];
+		if (DeviceArg != "auto") args.AddRange(["--device", DeviceArg]);
+		if (UseGpu)
 		{
-			args.Add("--device");
-			args.Add("none");
-			args.Add("--n-gpu-layers");
-			args.Add("0");
+			if (FlashAttn == "off" && CacheV != "f16")
+				throw new InvalidOperationException("量化 V 缓存需要 Flash Attention。");
+			args.AddRange(["--flash-attn", FlashAttn, "--fit", "on", "--fit-target", FitTargetMiB.ToString(),
+				"--cache-type-k", CacheK, "--cache-type-v", CacheV]);
 		}
-		else
-		{
-			args.Add("--n-gpu-layers");
-			args.Add(GpuLayers);
-			args.Add("--flash-attn");
-			args.Add(FlashAttn);
-			if (UseFit)
-			{
-				args.Add("--fit");
-				args.Add("on");
-				args.Add("--fit-target");
-				args.Add(FitTargetMiB.ToString());
-				if (FitCtx > 0)
-				{
-					args.Add("--fit-ctx");
-					args.Add(FitCtx.ToString());
-				}
-			}
-			else
-			{
-				args.Add("--fit");
-				args.Add("off");
-			}
-			if (QuantizeKvCache)
-			{
-				args.Add("--cache-type-k");
-				args.Add("q8_0");
-				args.Add("--cache-type-v");
-				args.Add("q8_0");
-			}
-		}
-
-		if (PreloadInMemory)
-		{
-			args.Add("--load-mode");
-			args.Add("none");
-			args.Add("--lazy-mode");
-			args.Add("off");
-		}
-		else
-		{
-			args.Add("--load-mode");
-			args.Add("auto");
-		}
-
-		if (hasMmproj && includeMmproj && !OffloadMmproj)
-		{
-			args.Add("--no-mmproj-offload");
-		}
-
-		return args.ToArray();
+		if (PreloadInMemory) args.AddRange(["--load-mode", "none", "--lazy-mode", "off"]);
+		else args.AddRange(["--load-mode", "auto"]);
+		if (hasMmproj && includeMmproj && !OffloadMmproj) args.Add("--no-mmproj-offload");
+		return [.. args];
 	}
 }
 
 internal static class HardwareProfile
 {
 	internal const long DesktopMarginMiB = 512;
-	private const long HighVramThresholdMiB = 4500;
-	private const long MinGpuVramThresholdMiB = 900;
-	private const long RemovableHeadroomMiB = 2048;
 	private const long MiB = 1024L * 1024L;
 	private const uint DxgiAdapterFlagSoftware = 0x2;
-	private const uint VendorNvidia = 0x10DE;
-	private const uint VendorAmd = 0x1002;
-
 	private static readonly Guid IidDxgiFactory1 = new("770aae78-f26f-4dba-a829-253c83d1b387");
 	private static readonly Guid IidDxgiAdapter3 = new("645967A4-1392-4310-A798-8053CE3E93FD");
 
@@ -126,12 +63,29 @@ internal static class HardwareProfile
 		{
 			string? root = Path.GetPathRoot(Path.GetFullPath(path));
 			if (string.IsNullOrEmpty(root)) return false;
-			return new DriveInfo(root).DriveType == DriveType.Removable;
+			var type = new DriveInfo(root).DriveType;
+			if (type == DriveType.Removable) return true;
+			if (type != DriveType.Fixed || root.Length != 3 || root[1] != ':') return false;
+			// Some USB disks advertise themselves as fixed. Query the bus with
+			// zero access rights, falling back to ordinary mmap if not supported.
+			using var volume = CreateFileW(@"\\.\" + root[..2], 0, 7, 0, 3, 0, 0);
+			if (volume.IsInvalid) return false;
+			byte[] descriptor = new byte[1024];
+			const uint StorageQueryProperty = 0x2D1400;
+			return DeviceIoControl(volume, StorageQueryProperty, new byte[12], 12, descriptor,
+				descriptor.Length, out int returned, 0) && returned >= 32 &&
+				BitConverter.ToUInt32(descriptor, 28) == 7; // STORAGE_DEVICE_DESCRIPTOR.BusTypeUsb
 		}
 		catch
 		{
 			return false;
 		}
+	}
+
+	internal static long TotalMemoryMiB()
+	{
+		var status = new MemoryStatusEx { Length = (uint)Marshal.SizeOf<MemoryStatusEx>() };
+		return GlobalMemoryStatusEx(ref status) ? (long)(status.TotalPhys / (ulong)MiB) : 0;
 	}
 
 	internal static long GetAvailablePhysicalMemoryMiB()
@@ -140,16 +94,16 @@ internal static class HardwareProfile
 		return GlobalMemoryStatusEx(ref status) ? (long)(status.AvailPhys / (ulong)MiB) : 0;
 	}
 
-	internal static GpuProbe? ProbeBestGpu()
+	internal static List<GpuProbe> EnumerateAdapters()
 	{
 		nint factory = 0;
 		Guid iidFactory = IidDxgiFactory1;
 		int hr = CreateDXGIFactory1(ref iidFactory, out factory);
-		if (hr != 0 || factory == 0) return null;
+		if (hr != 0 || factory == 0) return [];
 
 		try
 		{
-			GpuProbe? best = null;
+			List<GpuProbe> result = [];
 			for (uint index = 0; index < 16; index++)
 			{
 				nint adapter = EnumAdapters1(factory, index);
@@ -160,28 +114,25 @@ internal static class HardwareProfile
 					if ((desc.Flags & DxgiAdapterFlagSoftware) != 0) continue;
 
 					long totalMiB = (long)((ulong)desc.DedicatedVideoMemory / (ulong)MiB);
-					long freeMiB = QueryFreeVramMiB(adapter, totalMiB);
-					bool discrete = desc.VendorId is VendorNvidia or VendorAmd && totalMiB >= 512;
-					string name = desc.Description?.Trim() ?? "GPU";
-					var candidate = new GpuProbe(name, desc.VendorId, totalMiB, freeMiB, discrete);
-
-					if (best is null
-						|| (candidate.IsDiscrete && !best.IsDiscrete)
-						|| (candidate.IsDiscrete == best.IsDiscrete && candidate.TotalVramMiB > best.TotalVramMiB))
-					{
-						best = candidate;
-					}
+					long budget = QueryFreeVramMiB(adapter, totalMiB);
+					long shared = (long)((ulong)desc.SharedSystemMemory / (ulong)MiB);
+					var (integrated, driver) = AdapterMetrics.Describe(desc.AdapterLuid);
+					bool uma = integrated ?? (desc.VendorId is 0x8086 or 0x1002 && totalMiB < 1024 && shared >= 2048);
+					long? used = uma ? null : AdapterMetrics.DedicatedUsageMiB(desc.AdapterLuid);
+					long free = used.HasValue ? Math.Min(budget, Math.Max(0, totalMiB - used.Value)) : budget;
+					result.Add(new(desc.Name, desc.VendorId, totalMiB, free, !uma, shared, desc.DeviceId, driver,
+						BudgetMiB: budget, Measured: used.HasValue));
 				}
 				finally
 				{
 					Marshal.Release(adapter);
 				}
 			}
-			return best;
+			return result;
 		}
 		catch
 		{
-			return null;
+			return [];
 		}
 		finally
 		{
@@ -189,117 +140,94 @@ internal static class HardwareProfile
 		}
 	}
 
-	internal static InferencePlan Resolve(
-		string engineDirectory,
-		string modelPath,
-		int requestedContextSize,
-		string gpuMode)
+
+	internal static async Task<List<GpuProbe>> DevicesAsync(string engine, CancellationToken token)
 	{
-		bool hasVulkan = HasVulkanBackend(engineDirectory);
-		bool isRemovable = IsRemovableDrive(modelPath);
-		long availPhysMiB = GetAvailablePhysicalMemoryMiB();
-		long modelSizeMiB = 0;
+		if (!HasVulkanBackend(engine)) return [];
+		using var proc = new Process { StartInfo = EngineInfo(engine) };
+		proc.StartInfo.ArgumentList.Add("--list-devices");
+		using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+		timeout.CancelAfter(TimeSpan.FromSeconds(8));
 		try
 		{
-			if (File.Exists(modelPath))
-				modelSizeMiB = new FileInfo(modelPath).Length / MiB;
+			if (!proc.Start()) return [];
+			try
+			{
+				var stdout = proc.StandardOutput.ReadToEndAsync(timeout.Token);
+				var stderr = proc.StandardError.ReadToEndAsync(timeout.Token);
+				await proc.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
+				var text = await stdout + "\n" + await stderr;
+				if (proc.ExitCode != 0) return [];
+				// Sample after enumeration. WDDM can still be releasing a previous
+				// model's allocations at the start of a model/vision switch.
+				return MatchDevices(EnumerateAdapters(), text);
+			}
+			finally
+			{
+				if (!proc.HasExited) proc.Kill();
+			}
 		}
-		catch { }
-
-		GpuProbe? gpu = hasVulkan ? ProbeBestGpu() : null;
-		return PlanFor(gpu, hasVulkan, isRemovable, availPhysMiB, modelSizeMiB, requestedContextSize, gpuMode);
+		catch (OperationCanceledException) when (!token.IsCancellationRequested) { return []; }
+		catch (Exception e) when (e is IOException or System.ComponentModel.Win32Exception or InvalidOperationException) { return []; }
 	}
 
-	internal static InferencePlan PlanFor(
-		GpuProbe? gpu,
-		bool hasVulkan,
-		bool isRemovable,
-		long availPhysMiB,
-		long modelSizeMiB,
-		int requestedCtx,
-		string gpuMode)
+	internal static ProcessStartInfo EngineInfo(string engine)
 	{
-		string mode = (gpuMode ?? "auto").Trim().ToLowerInvariant();
-		bool preloadInMemory = isRemovable && availPhysMiB > modelSizeMiB + RemovableHeadroomMiB;
-		int normalizedCtx = Math.Clamp(requestedCtx, 512, 65536);
-
-		if (mode == "cpu" || !hasVulkan || gpu is null)
+		var start = new ProcessStartInfo(Path.Combine(engine, "llama-server.exe"))
 		{
-			string reason = mode == "cpu"
-				? "CPU"
-				: !hasVulkan ? "CPU · 无 Vulkan" : "CPU · 无兼容 GPU";
-			return new InferencePlan(
-				Tier: AccelerationTier.CpuOnly,
-				UseGpu: false,
-				DeviceArg: "none",
-				GpuLayers: "0",
-				FlashAttn: "off",
-				UseFit: false,
-				FitTargetMiB: 0,
-				FitCtx: 0,
-				QuantizeKvCache: false,
-				OffloadMmproj: false,
-				LazyMmproj: true,
-				PreloadInMemory: preloadInMemory,
-				EffectiveContextSize: normalizedCtx,
-				Summary: reason);
-		}
+			WorkingDirectory = engine, UseShellExecute = false, CreateNoWindow = true,
+			RedirectStandardOutput = true, RedirectStandardError = true
+		};
+		foreach (string key in start.Environment.Keys.ToArray())
+			if (key.StartsWith("LLAMA_", StringComparison.OrdinalIgnoreCase) || key.StartsWith("GGML_", StringComparison.OrdinalIgnoreCase))
+				start.Environment.Remove(key);
+		return start;
+	}
 
-		long safeVram = gpu.SafeVramMiB;
-		if (safeVram >= HighVramThresholdMiB)
+	internal static List<GpuProbe> MatchDevices(List<GpuProbe> adapters, string text)
+	{
+		static string Canonical(string name) => new(name.Where(char.IsLetterOrDigit).Select(char.ToUpperInvariant).ToArray());
+		List<GpuProbe> result = [];
+		foreach (Match match in Regex.Matches(text, @"(?m)^\s*(Vulkan\d+):\s*(.+?)\s+\((\d+) MiB, (\d+) MiB free\)"))
 		{
-			return new InferencePlan(
-				Tier: AccelerationTier.HighVram,
-				UseGpu: true,
-				DeviceArg: "auto",
-				GpuLayers: "all",
-				FlashAttn: "on",
-				UseFit: true,
-				FitTargetMiB: (int)DesktopMarginMiB,
-				FitCtx: 0,
-				QuantizeKvCache: false,
-				OffloadMmproj: true,
-				LazyMmproj: isRemovable,
-				PreloadInMemory: preloadInMemory,
-				EffectiveContextSize: normalizedCtx,
-				Summary: $"{gpu.Name} · Vulkan");
+			string name = Canonical(match.Groups[2].Value);
+			var matches = adapters.Where(a => Canonical(a.Name) == name).ToArray();
+			// For identical cards prefer the more conservative headroom. Never assume DXGI index == Vulkan index.
+			if (matches.Length == 0 && adapters.Count == 1 && Regex.Count(text, @"Vulkan\d+:") == 1)
+				matches = [adapters[0]];
+			if (matches.Length == 0 || !long.TryParse(match.Groups[4].Value, out long free)) continue;
+			var a = matches.MinBy(x => x.FreeVramMiB)!;
+			result.Add(a with { Device = match.Groups[1].Value, BudgetMiB = free, FreeVramMiB = Math.Min(a.FreeVramMiB, free) });
 		}
+		return result;
+	}
 
-		if (safeVram >= MinGpuVramThresholdMiB || (mode == "gpu" && gpu.TotalVramMiB >= 1536))
+	internal static InferencePlan PlanFor(GpuProbe? gpu, bool hasVulkan, bool isRemovable,
+		long availPhysMiB, long modelSizeMiB, int requestedCtx, string gpuMode, long projectorMiB = 0)
+	{
+		int ctx = Math.Clamp(requestedCtx, 512, 65536);
+		long work = 320 + ctx * (modelSizeMiB > 2000 ? 72L : 48L) / 1024;
+		bool preload = isRemovable && availPhysMiB > modelSizeMiB + projectorMiB + work + 2048;
+		string cpu = gpuMode == "cpu" ? "CPU" : !hasVulkan ? "CPU · 无 Vulkan" :
+			gpu is null ? "CPU · 无兼容 GPU" : $"{gpu.Name} · 显存不足已回退 CPU";
+		var fallback = new InferencePlan(AccelerationTier.CpuOnly, "none", "0", "off", 0,
+			"f16", "f16", false, true, preload, ctx, cpu);
+		if (gpuMode == "cpu" || !hasVulkan || gpu is null || modelSizeMiB <= 0) return fallback;
+		bool uma = !gpu.IsDiscrete;
+		long safe = uma ? Math.Min(gpu.SharedMiB, Math.Max(0, availPhysMiB - 2560 - projectorMiB)) : gpu.SafeVramMiB;
+		if (uma && (safe < modelSizeMiB + 640 || availPhysMiB < modelSizeMiB + projectorMiB + 3072)) return fallback;
+		if (!uma && safe < Math.Max(900, modelSizeMiB * 45 / 100) && gpuMode != "gpu") return fallback;
+
+		// --fit sees a process budget. Reserve the gap to the OS-wide free memory too.
+		int target = (int)Math.Clamp(gpu.BudgetMiB - safe, 512, 1048576);
+		if (!uma && gpu.Measured && safe >= modelSizeMiB + work)
 		{
-			int constrainedCtx = Math.Min(normalizedCtx, 4096);
-			return new InferencePlan(
-				Tier: AccelerationTier.ConstrainedVram,
-				UseGpu: true,
-				DeviceArg: "auto",
-				GpuLayers: "auto",
-				FlashAttn: "auto",
-				UseFit: true,
-				FitTargetMiB: (int)DesktopMarginMiB,
-				FitCtx: Math.Min(constrainedCtx, 2048),
-				QuantizeKvCache: true,
-				OffloadMmproj: false,
-				LazyMmproj: true,
-				PreloadInMemory: preloadInMemory,
-				EffectiveContextSize: constrainedCtx,
-				Summary: $"{gpu.Name} · Vulkan (省显存)");
+			bool visionFits = safe >= modelSizeMiB + work + projectorMiB + (projectorMiB > 0 ? 256 : 0);
+			return new(AccelerationTier.HighVram, gpu.Device, "all", "on", target, "f16", "f16",
+				visionFits, !visionFits || isRemovable, preload, ctx, $"{gpu.Name} · Vulkan");
 		}
-
-		return new InferencePlan(
-			Tier: AccelerationTier.CpuOnly,
-			UseGpu: false,
-			DeviceArg: "none",
-			GpuLayers: "0",
-			FlashAttn: "off",
-			UseFit: false,
-			FitTargetMiB: 0,
-			FitCtx: 0,
-			QuantizeKvCache: false,
-			OffloadMmproj: false,
-			LazyMmproj: true,
-			PreloadInMemory: preloadInMemory,
-			EffectiveContextSize: normalizedCtx,
-			Summary: $"{gpu.Name} · 显存不足已回退 CPU");
+		return new(AccelerationTier.ConstrainedVram, gpu.Device, "auto", "auto", target, "q8_0", "q8_0",
+			false, true, preload && !uma, Math.Min(4096, ctx), $"{gpu.Name} · Vulkan (省显存)");
 	}
 
 	private static long QueryFreeVramMiB(nint adapter, long totalMiB)
@@ -353,10 +281,10 @@ internal static class HardwareProfile
 	}
 
 	[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-	private struct DxgiAdapterDesc1
+	private unsafe struct DxgiAdapterDesc1
 	{
-		[MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
-		public string Description;
+		public fixed char Description[128];
+		public string Name { get { fixed (char* p = Description) return new string(p, 0, 128).TrimEnd('\0', ' '); } }
 		public uint VendorId;
 		public uint DeviceId;
 		public uint SubSysId;
@@ -393,6 +321,14 @@ internal static class HardwareProfile
 
 	[DllImport("dxgi.dll")]
 	private static extern int CreateDXGIFactory1(ref Guid riid, out nint factory);
+
+	[DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+	private static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(string path,
+		uint access, uint share, nint security, uint disposition, uint flags, nint template);
+
+	[DllImport("kernel32.dll")]
+	private static extern bool DeviceIoControl(Microsoft.Win32.SafeHandles.SafeFileHandle volume,
+		uint code, byte[] input, int inputSize, [Out] byte[] output, int outputSize, out int bytes, nint overlapped);
 
 	[DllImport("kernel32.dll", SetLastError = true)]
 	private static extern bool GlobalMemoryStatusEx(ref MemoryStatusEx buffer);

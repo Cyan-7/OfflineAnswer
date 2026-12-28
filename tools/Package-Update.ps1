@@ -60,6 +60,9 @@ function Assert-NoForbiddenFiles([string]$StageDir, [bool]$ForbidConfigAndLibrar
     $forbidden += @(Get-ChildItem -LiteralPath $StageDir -Recurse -Include '*.pdb', '*.log', '*.gguf' -ErrorAction SilentlyContinue | Where-Object { $_ })
     $runtimeDir = Join-Path $StageDir '.offlineanswer'
     if (Test-Path -LiteralPath $runtimeDir) {
+        if (Test-Path -LiteralPath (Join-Path $runtimeDir 'runtime-profile.json')) {
+            throw 'Machine-specific runtime profiles must stay local.'
+        }
         $forbidden += @(Get-ChildItem -LiteralPath $runtimeDir -Filter 'Microsoft.UI.Xaml*' -ErrorAction SilentlyContinue | Where-Object { $_ })
         foreach ($badDir in @('model', 'temp', 'library-cache', 'library')) {
             if (Test-Path -LiteralPath (Join-Path $runtimeDir $badDir)) {

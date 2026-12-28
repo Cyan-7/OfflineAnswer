@@ -141,11 +141,10 @@ internal sealed record AppSettings
             }
             else
             {
-                AppLog.Write($"配置中的在线接口地址无效：{urlError}");
+                AppLog.Event("invalid_endpoint");
                 baseUrl = settings.OnlineBaseUrl.Trim();
                 if (onlineMode)
                 {
-                    AppLog.Write("已自动关闭在线模式，避免将请求发送到非预期地址。");
                     onlineMode = false;
                 }
             }
@@ -170,18 +169,17 @@ internal sealed record AppSettings
                 try
                 {
                     loaded.Save(path);
-                    AppLog.Write($"已将旧版快捷键重置为默认配置（答题 {DefaultAnswerHotkey}，截图 {DefaultScreenshotHotkey}）。");
                 }
                 catch (Exception saveError) when (saveError is IOException or UnauthorizedAccessException)
                 {
-                    AppLog.Write($"保存重置后的快捷键配置失败：{saveError.Message}");
+                    AppLog.Failure("config_migration_failed", saveError);
                 }
             }
             return loaded;
         }
         catch (Exception error) when (error is JsonException or IOException or UnauthorizedAccessException)
         {
-            AppLog.Write($"读取配置失败，使用默认值。{error.Message}");
+            AppLog.Failure("config_read_failed", error);
             return new();
         }
     }

@@ -224,6 +224,7 @@ internal static class UpdatePackageVerifier
 	[
 		"config.json",
 		".offlineanswer/update-state.json",
+		".offlineanswer/" + RuntimeProfileStore.FileName,
 		".offlineanswer/update-mirrors.json"
 	];
 

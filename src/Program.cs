@@ -47,7 +47,7 @@ internal static class Program
 			}
 			catch (Exception error)
 			{
-				AppLog.Write("便携程序启动失败。" + error);
+				AppLog.Failure("portable_start_failed", error);
 				return 1;
 			}
 		}
@@ -67,17 +67,17 @@ internal static class Program
 					using var model = new LocalModel(AppLog.RuntimeDirectory, testSettings);
 					using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(20));
 					TestAnsweringAsync(model, cts.Token).GetAwaiter().GetResult();
-					AppLog.Write("自检成功。本地推理和资料检索检查均通过。");
+					AppLog.Event("self_test_passed");
 				}
 				else
 				{
-					AppLog.Write("快速自检成功。");
+					AppLog.Event("fast_test_passed");
 				}
 				return 0;
 			}
 			catch (Exception ex)
 			{
-				AppLog.Write("自检失败。" + ex);
+				AppLog.Failure("self_test_failed", ex);
 				return 1;
 			}
 		}
@@ -94,7 +94,6 @@ internal static class Program
 		}
 		if (!ownsInstanceMutex)
 		{
-			AppLog.Write("已有程序实例正在运行，本次重复启动已忽略。");
 			return 0;
 		}
 
@@ -118,7 +117,7 @@ internal static class Program
 		}
 		catch (Exception ex)
 		{
-			AppLog.Write("启动、重启或自检失败。" + ex);
+			AppLog.Failure("startup_failed", ex);
 			return 1;
 		}
 		finally
@@ -153,7 +152,7 @@ internal static class Program
 		}
 		catch (Exception error)
 		{
-			AppLog.Write("托盘初始化失败。" + error);
+			AppLog.Failure("tray_failed", error);
 			throw;
 		}
 		finally

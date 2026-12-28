@@ -126,7 +126,7 @@ internal sealed class AutoUpdateService : IDisposable
 		}
 		catch (Exception error)
 		{
-			AppLog.Write($"自动更新后台任务异常：{error.Message}");
+			AppLog.Failure("background_update_failed", error);
 		}
 	}
 
@@ -178,7 +178,7 @@ internal sealed class AutoUpdateService : IDisposable
 					return manifest;
 				}
 
-				AppLog.Write($"更新清单校验未通过：{error}");
+				AppLog.Event("manifest_invalid");
 			}
 			catch (OperationCanceledException) when (token.IsCancellationRequested)
 			{
@@ -207,13 +207,11 @@ internal sealed class AutoUpdateService : IDisposable
 
 		if (UpdateStateStore.IsVersionFailed(runtimeDir, manifest.VersionText))
 		{
-			AppLog.Write($"跳过曾启动失败的版本 v{manifest.VersionText}。");
 			return null;
 		}
 
 		if (manifest.MinVersion is not null && currentVersion < manifest.MinVersion)
 		{
-			AppLog.Write($"新版本 v{manifest.VersionText} 需要最低版本 v{AppVersion.Format(manifest.MinVersion)}，当前版本 v{AppVersion.Format(currentVersion)} 暂不自动更新。");
 			return null;
 		}
 
@@ -242,11 +240,10 @@ internal sealed class AutoUpdateService : IDisposable
 				if (UpdatePackageVerifier.VerifyZipAndExtract(partPath, manifest, stageDir, out string? verifyError))
 				{
 					onStatusChanged?.Invoke($"新版 v{manifest.VersionText} 已就绪，关闭设置后将在空闲时自动重启程序");
-					AppLog.Write($"已下载并校验新版本 v{manifest.VersionText}。");
 					return new StagedUpdate(manifest, stageDir);
 				}
 
-				AppLog.Write($"更新包校验失败，尝试备用镜像：{verifyError}");
+				AppLog.Event("update_verify_failed");
 				TryDeleteDirectory(stageDir);
 			}
 			finally
@@ -337,7 +334,7 @@ internal sealed class AutoUpdateService : IDisposable
 					double bytesPerSecond = totalRead / Math.Max(0.001, stopwatch.Elapsed.TotalSeconds);
 					if (bytesPerSecond < minBytesPerSecond)
 					{
-						AppLog.Write($"当前镜像下载过慢（{bytesPerSecond / 1024:F1} KB/s），切换备用镜像。");
+						AppLog.Event("update_slow", new { bytesPerSecond });
 						return false;
 					}
 				}

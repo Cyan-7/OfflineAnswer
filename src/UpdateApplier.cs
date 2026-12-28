@@ -14,6 +14,7 @@ internal static class UpdateApplier
 		"library-cache",
 		"temp",
 		UpdateStateStore.FileName,
+		RuntimeProfileStore.FileName,
 		UpdateConfig.MirrorsCacheFileName
 	};
 
@@ -25,7 +26,6 @@ internal static class UpdateApplier
 		"使用说明.md"
 	};
 
-	private static readonly UTF8Encoding Utf8NoBom = new(false);
 
 	internal static void LaunchApplyHelper(StagedUpdate staged, string targetLaunchDir, string currentVersion)
 	{
@@ -80,7 +80,7 @@ internal static class UpdateApplier
 		string runtimeDir = Path.Combine(resolvedTarget, ".offlineanswer");
 		string logPath = Path.Combine(resolvedTarget, "OfflineAnswer.log");
 
-		WriteLog(logPath, $"开始应用更新：v{fromVersion} -> v{toVersion}");
+		AppLog.At(logPath, "update_apply");
 
 		if (parentPid > 0)
 			WaitForProcessExit(parentPid, TimeSpan.FromSeconds(15));
@@ -91,7 +91,7 @@ internal static class UpdateApplier
 
 		if (!SwapFiles(resolvedTarget, resolvedStage, out string rollbackDir, out string? swapError))
 		{
-			WriteLog(logPath, $"更新文件替换失败：{swapError}");
+			AppLog.At(logPath, "update_swap_failed");
 			UpdateStateStore.RecordFailure(runtimeDir, toVersion, fromVersion);
 			TryLaunchRuntime(runtimeDir, noUpdate: true);
 			return 1;
@@ -102,7 +102,7 @@ internal static class UpdateApplier
 		Process? launched = TryLaunchRuntime(runtimeDir, noUpdate: false);
 		if (launched is null)
 		{
-			WriteLog(logPath, $"新版本 v{toVersion} 启动失败，正在回滚至 v{fromVersion}。");
+			AppLog.At(logPath, "update_launch_rollback");
 			RestoreRollback(resolvedTarget, rollbackDir);
 			UpdateStateStore.RecordFailure(runtimeDir, toVersion, fromVersion);
 			TryLaunchRuntime(runtimeDir, noUpdate: true);
@@ -118,14 +118,14 @@ internal static class UpdateApplier
 				if (string.Equals(state.Phase, "completed", StringComparison.OrdinalIgnoreCase)
 					&& string.Equals(state.TargetVersion, toVersion, StringComparison.OrdinalIgnoreCase))
 				{
-					WriteLog(logPath, $"新版本 v{toVersion} 健康检查通过，更新完成。");
+					AppLog.At(logPath, "update_healthy");
 					DiscardRollback(resolvedTarget);
 					return 0;
 				}
 
 				if (launched.HasExited)
 				{
-					WriteLog(logPath, $"新版本 v{toVersion} 启动后异常退出（退出码 {launched.ExitCode}），正在回滚至 v{fromVersion}。");
+					AppLog.At(logPath, "update_exit_rollback", new { launched.ExitCode });
 					RestoreRollback(resolvedTarget, rollbackDir);
 					UpdateStateStore.RecordFailure(runtimeDir, toVersion, fromVersion);
 					TryLaunchRuntime(runtimeDir, noUpdate: true);
@@ -135,7 +135,7 @@ internal static class UpdateApplier
 				Thread.Sleep(250);
 			}
 
-			WriteLog(logPath, $"新版本 v{toVersion} 尚未确认健康状态，暂时保留恢复文件。");
+			AppLog.At(logPath, "update_health_timeout");
 			return 0;
 		}
 		finally
@@ -294,7 +294,7 @@ internal static class UpdateApplier
 		}
 		catch (Exception error)
 		{
-			AppLog.Write($"更新恢复失败，已保留备份：{error.Message}");
+			AppLog.Failure("update_recovery_failed", error);
 			return false;
 		}
 	}
@@ -309,7 +309,7 @@ internal static class UpdateApplier
 		}
 		catch (Exception error) when (error is IOException or UnauthorizedAccessException)
 		{
-			AppLog.Write($"未能清理更新备份：{error.Message}");
+			AppLog.Failure("update_cleanup_failed", error);
 		}
 	}
 
@@ -481,12 +481,4 @@ internal static class UpdateApplier
 		return dict;
 	}
 
-	private static void WriteLog(string logPath, string message)
-	{
-		try
-		{
-			File.AppendAllText(logPath, $"{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz} {message}{Environment.NewLine}", Utf8NoBom);
-		}
-		catch { }
-	}
 }

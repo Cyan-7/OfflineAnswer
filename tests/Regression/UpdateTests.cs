@@ -194,6 +194,17 @@ internal static class UpdateTests
 			if (UpdatePackageVerifier.VerifyZipAndExtract(forbidConfigZip, BuildManifestForZip("1.0.1", "forbid-config.zip", forbidConfigZip), Path.Combine(tempDir, "stage-cfg"), out _))
 				throw new Exception("Archive containing config.json must be rejected.");
 
+			string profileZip = Path.Combine(tempDir, "profile.zip");
+			CreateTestZip(profileZip, new()
+			{
+				["OfflineAnswer.exe"] = PadBytes("launcher", 1200),
+				[".offlineanswer/OfflineAnswer.exe"] = PadBytes("runtime-exe", 1200),
+				[".offlineanswer/OfflineAnswer.dll"] = PadBytes("runtime-dll", 1200),
+				[".offlineanswer/runtime-profile.json"] = Encoding.UTF8.GetBytes("{}")
+			});
+			if (UpdatePackageVerifier.VerifyZipAndExtract(profileZip, BuildManifestForZip("1.0.1", "profile.zip", profileZip), Path.Combine(tempDir, "stage-profile"), out _))
+				throw new Exception("Archive containing local performance data must be rejected.");
+
 			string forbidModelZip = Path.Combine(tempDir, "forbid-model.zip");
 			CreateTestZip(forbidModelZip, new()
 			{
@@ -471,6 +482,7 @@ internal static class UpdateTests
 			File.WriteAllText(Path.Combine(targetRuntime, "OfflineAnswer.exe"), "rt-exe-v1", Utf8NoBom);
 			File.WriteAllText(Path.Combine(targetRuntime, "OfflineAnswer.dll"), "rt-dll-v1", Utf8NoBom);
 			File.WriteAllText(Path.Combine(targetRuntime, "obsolete.dll"), "old-only", Utf8NoBom);
+			File.WriteAllText(Path.Combine(targetRuntime, RuntimeProfileStore.FileName), "profile-v1", Utf8NoBom);
 			File.WriteAllText(Path.Combine(targetRuntime, "model", "Qwen.gguf"), "model-bytes", Utf8NoBom);
 			File.WriteAllText(Path.Combine(targetRuntime, "engine-13045", "llama-server.exe"), "engine-bytes", Utf8NoBom);
 			File.WriteAllText(Path.Combine(targetRuntime, "library-cache", "idx.bin"), "cache-bytes", Utf8NoBom);
@@ -503,6 +515,8 @@ internal static class UpdateTests
 			}
 
 			// Preserved user/runtime data must stay byte-for-byte untouched.
+			if (File.ReadAllText(Path.Combine(targetRuntime, RuntimeProfileStore.FileName)) != "profile-v1")
+				throw new Exception("Update removed the local performance profile.");
 			if (File.ReadAllText(Path.Combine(target, "config.json")) != "{\"answer_hotkey\":\"Ctrl+L\"}"
 				|| File.ReadAllText(Path.Combine(target, "library", "notes.md")) != "user-notes"
 				|| File.ReadAllText(Path.Combine(targetRuntime, "model", "Qwen.gguf")) != "model-bytes"

@@ -37,14 +37,14 @@ internal sealed class SelectionSource(nint handle) : IQuestionSource
 		{
 			if (elapsed.Elapsed > TimeSpan.FromSeconds(2.0))
 			{
-				AppLog.Write("快捷键长按超过 2 秒，请松开后重试。");
+				AppLog.Event("hotkey_timeout");
 				return null;
 			}
 			await Task.Delay(20, token);
 		}
 		if (NativeMethods.GetForegroundWindow() != foreground)
 		{
-			AppLog.Write("复制前切换了活动窗口，本次请求已结束。");
+			AppLog.Event("capture_focus_lost");
 			return null;
 		}
 		uint beforeCopy = NativeMethods.GetClipboardSequenceNumber();
@@ -57,7 +57,7 @@ internal sealed class SelectionSource(nint handle) : IQuestionSource
 			await Task.Delay(25, token);
 			if (NativeMethods.GetForegroundWindow() != foreground)
 			{
-				AppLog.Write("复制期间切换了活动窗口，本次请求已结束。");
+				AppLog.Event("copy_focus_lost");
 				return null;
 			}
 			if (NativeMethods.TryReadNewClipboardText(handle, beforeCopy, out question, out selectionVersion))
@@ -67,7 +67,7 @@ internal sealed class SelectionSource(nint handle) : IQuestionSource
 		}
 		if (string.IsNullOrWhiteSpace(question))
 		{
-			AppLog.Write($"快捷键已触发，但 2 秒内未从当前应用复制到选中文字。请检查当前注册快捷键 {answerBinding.Label}，并确认已选中题目。");
+			AppLog.Event("selection_timeout");
 			return null;
 		}
 		return new CapturedQuestion(new Question(question), foreground, selectionVersion);
@@ -84,17 +84,16 @@ internal sealed class ClipboardDestination(nint handle) : IAnswerDestination
 			switch (NativeMethods.TryWriteClipboardText(handle, question.ClipboardVersion, answer))
 			{
 			case ClipboardWrite.Written:
-				AppLog.Write($"答案已写入剪贴板。用时 {generationTime.TotalSeconds:F1} 秒。");
 				return ClipboardWrite.Written;
 			case ClipboardWrite.Changed:
-				AppLog.Write("生成期间剪贴板发生变化，保留新的剪贴板内容。");
+				AppLog.Event("clipboard_changed");
 				return ClipboardWrite.Changed;
 			default:
 				await Task.Delay(25, token);
 				break;
 			}
 		}
-		AppLog.Write("剪贴板持续被占用，答案写入失败。");
+		AppLog.Event("clipboard_busy");
 		return ClipboardWrite.Busy;
 	}
 }
