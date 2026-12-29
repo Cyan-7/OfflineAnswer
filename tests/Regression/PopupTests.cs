@@ -51,6 +51,37 @@ internal static class PopupTests
 		finally { window.DisposeWindow(); }
 	}
 
+	internal static void CheckTrayHandoff()
+	{
+		using var primary = new Mutex(true, OfflineAnswer.Program.InstanceName, out bool created);
+		if (!created) throw new Exception("Close the running instance before testing tray activation.");
+		using var signal = new EventWaitHandle(false, EventResetMode.AutoReset, OfflineAnswer.Program.ActivateName);
+		void LaunchAgain()
+		{
+			using var child = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+				Path.Combine(AppContext.BaseDirectory, "OfflineAnswer.exe")) { UseShellExecute = false });
+			if (child == null || !child.WaitForExit(10000) || child.ExitCode != 0 || !signal.WaitOne(1000))
+				throw new Exception("Repeated launch did not signal the primary instance.");
+		}
+
+		primary.ReleaseMutex();
+		using (var gate = new EventWaitHandle(true, EventResetMode.ManualReset, OfflineAnswer.Program.UpdatingName))
+			LaunchAgain();
+		if (!primary.WaitOne(0)) throw new Exception("Update gate allowed a competing primary.");
+		try
+		{
+			AppBuilder.Configure<App>().UsePlatformDetect().SetupWithoutStarting();
+			using var host = new Win32MessageHost(new(), false, Path.Combine(AppContext.BaseDirectory, "AppLogo.ico"),
+				(_, _) => { }, _ => { }, _ => { });
+			if (!host.TrayCreated) throw new Exception("Initial tray registration failed.");
+			LaunchAgain();
+			host.RefreshTray();
+			if (!host.TrayCreated) throw new Exception("Tray refresh failed.");
+			Console.WriteLine("Tray registration, update handoff and repeated launch passed.");
+		}
+		finally { primary.ReleaseMutex(); }
+	}
+
 	internal static void Run()
 	{
 		AppBuilder.Configure<App>().UsePlatformDetect().SetupWithoutStarting();

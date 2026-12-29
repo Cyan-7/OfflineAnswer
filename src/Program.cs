@@ -13,6 +13,10 @@ namespace OfflineAnswer;
 
 internal static class Program
 {
+	internal const string InstanceName = @"Local\OfflineAnswer-Primary-Instance";
+	internal const string ActivateName = @"Local\OfflineAnswer-ShowTray";
+	internal const string UpdatingName = @"Local\OfflineAnswer-Updating";
+
 	private const string HanoiQuestion = """
 		**题目：汉诺塔变体：三根柱子，圆盘编号 1~n，目标从 A 移动到 C，B 辅助，打印每一步，统计总移动次数**
 		输入：n
@@ -82,7 +86,16 @@ internal static class Program
 			}
 		}
 
-		using Mutex instanceMutex = new(false, @"Local\OfflineAnswer-Primary-Instance");
+		// Keep a click queued even while Avalonia is starting or the helper owns the handoff.
+		using var activate = new EventWaitHandle(false, EventResetMode.AutoReset, ActivateName);
+		if (args.Length == 0 && EventWaitHandle.TryOpenExisting(UpdatingName, out var updating))
+		{
+			updating.Dispose();
+			activate.Set();
+			return 0;
+		}
+		if (args is ["--update-start"]) args = [];
+		using Mutex instanceMutex = new(false, InstanceName);
 		bool ownsInstanceMutex;
 		try
 		{
@@ -94,6 +107,7 @@ internal static class Program
 		}
 		if (!ownsInstanceMutex)
 		{
+			if (args.Length == 0) activate.Set();
 			return args is ["--field-replay" or "--field-benchmark", ..] ? 4 : 0;
 		}
 
@@ -109,7 +123,7 @@ internal static class Program
 				return FieldReplay.RunAsync(args, AppLog.LaunchDirectory, AppLog.RuntimeDirectory).GetAwaiter().GetResult();
 			AppSettings settings = AppSettings.Load();
 			var pendingProcess = ParsePendingProcess(args);
-			var (restartRequested, restartPending) = RunTray(settings, disableAutoUpdate, disableAutoModelDownload, pendingProcess);
+			var (restartRequested, restartPending) = RunTray(settings, disableAutoUpdate, disableAutoModelDownload, pendingProcess, activate);
 			if (restartRequested)
 			{
 				string[] restartArgs = StripPendingProcessArgs(args);
@@ -178,7 +192,7 @@ internal static class Program
 		AppSettings settings,
 		bool disableAutoUpdate,
 		bool disableAutoModelDownload,
-		(int Pid, long StartTimeUtcTicks)? pendingProcess)
+		(int Pid, long StartTimeUtcTicks)? pendingProcess, EventWaitHandle activate)
 	{
 		var lifetime = new ClassicDesktopStyleApplicationLifetime
 		{
@@ -198,7 +212,11 @@ internal static class Program
 				.SetupWithLifetime(lifetime);
 
 			controller = new AppController(settings, lifetime, disableAutoUpdate, disableAutoModelDownload, pendingProcess);
-			lifetime.Start(Array.Empty<string>());
+			var activation = ThreadPool.RegisterWaitForSingleObject(activate,
+				(_, _) => Avalonia.Threading.Dispatcher.UIThread.Post(controller.ActivateTray),
+				null, Timeout.Infinite, executeOnlyOnce: false);
+			try { lifetime.Start(Array.Empty<string>()); }
+			finally { activation.Unregister(null); }
 			bool restart = controller.RestartRequested;
 			(int? Pid, long? StartTicks, EngineExitState State)? pending = null;
 			if (restart)

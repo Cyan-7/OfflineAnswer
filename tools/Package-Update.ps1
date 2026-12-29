@@ -124,6 +124,9 @@ $script:ExcludedRuntimeTopFiles = [System.Collections.Generic.HashSet[string]]::
         '使用说明.md',
         'update-state.json',
         'runtime-profile.json',
+        'log-upload.json',
+        'log-upload-state.json',
+        'pending-gpu-loads.json',
         'update-mirrors.json'
     ),
     [System.StringComparer]::OrdinalIgnoreCase)
@@ -171,9 +174,10 @@ function Get-RuntimeDepsHash([string]$RuntimeDir) {
         return ''
     }
 
-    $sorted = $entries | Sort-Object -Property Path -CaseSensitive
+    # Match UpdatePackageVerifier.ComputeRuntimeHash on every build locale.
+    $entries.Sort([Comparison[object]]{ param($a, $b) [string]::CompareOrdinal($a.Path, $b.Path) })
     $sb = [System.Text.StringBuilder]::new($entries.Count * 96)
-    foreach ($item in $sorted) {
+    foreach ($item in $entries) {
         [void]$sb.Append($item.Path).Append(':').Append($item.Sha256).Append("`n")
     }
     $sha256 = [System.Security.Cryptography.SHA256]::Create()

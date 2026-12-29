@@ -112,6 +112,12 @@ if (args is ["--update-smoke"])
 	return;
 }
 
+if (args is ["--tray-smoke"])
+{
+	PopupTests.CheckTrayHandoff();
+	return;
+}
+
 if (args is ["--popup-smoke"])
 {
 	PopupTests.Run();

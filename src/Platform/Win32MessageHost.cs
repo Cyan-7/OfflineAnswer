@@ -1,4 +1,5 @@
 using System.Drawing;
+using Avalonia.Threading;
 using System.Runtime.InteropServices;
 
 namespace OfflineAnswer;
@@ -36,7 +37,8 @@ internal sealed class Win32MessageHost : IDisposable
 	private const uint ImageIcon = 1;
 	private const uint LrLoadFromFile = 0x0010;
 	private const int ValidationId = 4;
-	private const int MaxTrayRetries = 5;
+	internal static TimeSpan RetryDelay(int failures) =>
+		TimeSpan.FromMilliseconds(failures <= 5 ? 500 : failures <= 10 ? 2000 : 10000);
 
 	private static readonly HotkeyBinding[] AnswerDefaults =
 	[
@@ -67,9 +69,12 @@ internal sealed class Win32MessageHost : IDisposable
 	private readonly string iconPath;
 	private nint trayIconHandle;
 	private bool trayCreated;
+	private bool sharedIcon;
 	private string currentTooltip = "离线答题";
 	private int trayRetryCount;
-	private Timer? trayRetryTimer;
+	private DispatcherTimer? trayRetryTimer;
+	internal bool TrayCreated => trayCreated;
+	internal event Action? TrayReady;
 	private bool recording;
 	private bool disposed;
 
@@ -130,6 +135,11 @@ internal sealed class Win32MessageHost : IDisposable
 			var small = Win32Platform.SmallIconSize;
 			trayIconHandle = LoadImageW(0, iconPath, ImageIcon, small.Width, small.Height, LrLoadFromFile);
 		}
+		if (trayIconHandle == 0)
+		{
+			trayIconHandle = LoadIconW(0, 32512); // Shared IDI_APPLICATION fallback.
+			sharedIcon = trayIconHandle != 0;
+		}
 		var data = new NotifyIconDataW
 		{
 			Size = (uint)Marshal.SizeOf<NotifyIconDataW>(),
@@ -140,37 +150,40 @@ internal sealed class Win32MessageHost : IDisposable
 			Icon = trayIconHandle,
 			Tip = currentTooltip
 		};
-		if (Shell_NotifyIconW(NimAdd, ref data))
+		if (trayIconHandle != 0 && (Shell_NotifyIconW(NimAdd, ref data) || Shell_NotifyIconW(NimModify, ref data)))
 		{
 			trayCreated = true;
+			if (trayRetryCount > 0) AppLog.Event("tray_recovered", new { attempts = trayRetryCount });
 			trayRetryCount = 0;
-			trayRetryTimer?.Dispose();
-			trayRetryTimer = null;
+			trayRetryTimer?.Stop();
+			TrayReady?.Invoke();
 			return;
 		}
-		// If already registered (e.g. Explorer raced), try modify instead of duplicating.
-		if (Shell_NotifyIconW(NimModify, ref data))
-		{
-			trayCreated = true;
-			trayRetryCount = 0;
-			trayRetryTimer?.Dispose();
-			trayRetryTimer = null;
-			return;
-		}
+
 		trayCreated = false;
-		if (trayRetryCount < MaxTrayRetries && !disposed)
+		if (++trayRetryCount == 1) AppLog.Event("tray_registration_pending");
+		if (trayRetryTimer is null)
 		{
-			trayRetryCount++;
-			trayRetryTimer?.Dispose();
-			trayRetryTimer = new Timer(_ =>
-			{
-				if (!disposed) CreateTrayIcon();
-			}, null, 500, Timeout.Infinite);
+			trayRetryTimer = new DispatcherTimer();
+			trayRetryTimer.Tick += (_, _) => RefreshTray();
 		}
+		trayRetryTimer.Interval = RetryDelay(trayRetryCount);
+		trayRetryTimer.Start();
+	}
+
+	internal void RefreshTray()
+	{
+		trayRetryTimer?.Stop();
+		CreateTrayIcon();
 	}
 
 	internal void UpdateTrayTooltip(string tip)
 	{
+		if (!Dispatcher.UIThread.CheckAccess())
+		{
+			Dispatcher.UIThread.Post(() => UpdateTrayTooltip(tip));
+			return;
+		}
 		currentTooltip = tip;
 		if (!trayCreated || disposed) return;
 		var data = new NotifyIconDataW
@@ -181,7 +194,7 @@ internal sealed class Win32MessageHost : IDisposable
 			Flags = NifTip,
 			Tip = tip
 		};
-		Shell_NotifyIconW(NimModify, ref data);
+		if (!Shell_NotifyIconW(NimModify, ref data)) RefreshTray();
 	}
 
 	internal void Rebind(AppSettings settings, bool enableScreenshot)
@@ -330,7 +343,7 @@ internal sealed class Win32MessageHost : IDisposable
 	{
 		if (disposed) return;
 		disposed = true;
-		trayRetryTimer?.Dispose();
+		trayRetryTimer?.Stop();
 		trayRetryTimer = null;
 		UnregisterAll();
 		if (trayCreated && Handle != 0)
@@ -346,7 +359,7 @@ internal sealed class Win32MessageHost : IDisposable
 		}
 		if (trayIconHandle != 0)
 		{
-			DestroyIcon(trayIconHandle);
+			if (!sharedIcon) DestroyIcon(trayIconHandle);
 			trayIconHandle = 0;
 		}
 		if (Handle != 0)
@@ -425,6 +438,9 @@ internal sealed class Win32MessageHost : IDisposable
 
 	[DllImport("user32.dll")]
 	private static extern bool DestroyIcon(nint icon);
+
+	[DllImport("user32.dll", ExactSpelling = true)]
+	private static extern nint LoadIconW(nint instance, nint name);
 
 	[DllImport("shell32.dll", CharSet = CharSet.Unicode)]
 	private static extern bool Shell_NotifyIconW(uint message, ref NotifyIconDataW data);

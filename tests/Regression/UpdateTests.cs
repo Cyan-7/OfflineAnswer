@@ -18,6 +18,10 @@ internal static class UpdateTests
 		TestRuntimeHash();
 		TestPackageVerifier();
 		TestStateStore();
+		if (Win32MessageHost.RetryDelay(1).TotalMilliseconds != 500
+			|| Win32MessageHost.RetryDelay(6).TotalSeconds != 2
+			|| Win32MessageHost.RetryDelay(1000).TotalSeconds != 10)
+			throw new Exception("Tray recovery must keep retrying with a capped delay.");
 		await TestAutoUpdateServiceAsync();
 		await TestAppOnlyUpdateSelectionAsync();
 		TestSwapAndRollback();
@@ -217,6 +221,9 @@ internal static class UpdateTests
 			File.WriteAllText(Path.Combine(runtimeDir, "knowledge", "k.json"), "knowledge", Utf8NoBom);
 			File.WriteAllText(Path.Combine(runtimeDir, "engine-13045", "llama-server.exe"), "engine", Utf8NoBom);
 			File.WriteAllText(Path.Combine(runtimeDir, UpdateStateStore.FileName), "{}", Utf8NoBom);
+			File.WriteAllText(Path.Combine(runtimeDir, LogUploadService.StateFileName), "cursor", Utf8NoBom);
+			File.WriteAllText(Path.Combine(runtimeDir, LogUploadConfig.ConfigFileName), "local", Utf8NoBom);
+			File.WriteAllText(Path.Combine(runtimeDir, PendingGpuLoadStore.FileName), "pending", Utf8NoBom);
 
 			if (UpdatePackageVerifier.ComputeRuntimeHash(runtimeDir) != baseline)
 				throw new Exception("Excluded/app-layer files unexpectedly affected runtime_hash.");
@@ -787,8 +794,17 @@ internal static class UpdateTests
 			File.WriteAllText(Path.Combine(stageRuntime, "knowledge", "k.json"), "k-v2", Utf8NoBom);
 			File.WriteAllText(Path.Combine(stageRuntime, "使用说明.md"), "readme-v2", Utf8NoBom);
 
+			string cursor = Path.Combine(targetRuntime, LogUploadService.StateFileName);
+			File.WriteAllText(cursor, "cursor");
+			string unchanged = Path.Combine(targetRuntime, "same.dll");
+			File.WriteAllText(unchanged, "identical");
+			File.Copy(unchanged, Path.Combine(stageRuntime, "same.dll"));
+			using var locked = File.Open(unchanged, FileMode.Open, FileAccess.Read, FileShare.Read);
 			if (!UpdateApplier.SwapFiles(target, stage, out string rollbackDir, out string? error))
 				throw new Exception($"SwapFiles failed: {error}");
+
+			if (File.ReadAllText(cursor) != "cursor" || File.Exists(Path.Combine(rollbackDir, ".offlineanswer", "same.dll")))
+				throw new Exception("Full update replaced local upload state or backed up identical dependencies.");
 
 			// Updated files must reflect v2 and obsolete.dll must be removed.
 			if (File.ReadAllText(Path.Combine(target, "OfflineAnswer.exe")) != "launcher-v2"

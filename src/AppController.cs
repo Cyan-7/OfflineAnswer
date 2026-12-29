@@ -153,8 +153,9 @@ internal sealed class AppController : IDisposable
 			if (settings.ShowInferenceDot)
 				EnsureBeadWindow();
 
-			UpdateStateStore.MarkHealthy(AppLog.RuntimeDirectory, AppVersion.CurrentText);
-			UpdateApplier.CleanupStaleTempDirs(AppLog.RuntimeDirectory);
+			// A live message loop and a registered icon are both required for a usable update.
+			Dispatcher.UIThread.Post(ConfirmTrayReady);
+			_ = Task.Run(() => UpdateApplier.CleanupStaleTempDirs(AppLog.RuntimeDirectory));
 			if (UpdateConfig.ShouldRunAutoUpdate(disableAutoUpdate))
 			{
 				autoUpdater = new AutoUpdateService(
@@ -324,6 +325,26 @@ internal sealed class AppController : IDisposable
 			CloseApplication(restart: false, "hotkey_exit");
 			break;
 		}
+	}
+
+	private void ConfirmTrayReady()
+	{
+		if (disposed) return;
+		if (!host.TrayCreated)
+		{
+			host.TrayReady += ConfirmTrayReady;
+			return;
+		}
+		host.TrayReady -= ConfirmTrayReady;
+		UpdateStateStore.MarkHealthy(AppLog.RuntimeDirectory, AppVersion.CurrentText);
+	}
+
+	internal void ActivateTray()
+	{
+		if (disposed || applyingUpdate) return;
+		host.RefreshTray();
+		OnTrayRightClick(Win32Platform.CursorPosition);
+		AppLog.Event("tray_reactivated", new { registered = host.TrayCreated });
 	}
 
 	private void OnTrayLeftClick(Point point)

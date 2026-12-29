@@ -9,7 +9,7 @@ internal sealed record StagedUpdate(UpdateManifest Manifest, string StageDirecto
 
 internal static partial class UpdateApplier
 {
-	private const string AppOnlyEntriesFileName = "app-only-entries.json";
+	private const string TouchedEntriesFileName = "app-only-entries.json";
 
 	[LibraryImport("kernel32.dll", EntryPoint = "CreateHardLinkW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
 	[return: MarshalAs(UnmanagedType.Bool)]
@@ -22,6 +22,9 @@ internal static partial class UpdateApplier
 		"temp",
 		UpdateStateStore.FileName,
 		RuntimeProfileStore.FileName,
+		LogUploadConfig.ConfigFileName,
+		LogUploadService.StateFileName,
+		PendingGpuLoadStore.FileName,
 		UpdateConfig.MirrorsCacheFileName
 	};
 
@@ -127,19 +130,45 @@ internal static partial class UpdateApplier
 		string runtimeDir = Path.Combine(resolvedTarget, ".offlineanswer");
 		string logPath = Path.Combine(resolvedTarget, "OfflineAnswer.log");
 
+		using var activate = new EventWaitHandle(false, EventResetMode.AutoReset, Program.ActivateName);
+		using var updating = new EventWaitHandle(true, EventResetMode.ManualReset, Program.UpdatingName, out bool first);
+		if (!first) return 1;
+		var elapsed = Stopwatch.StartNew();
 		AppLog.At(logPath, "update_apply");
 
 		if (parentPid > 0)
-			WaitForProcessExit(parentPid, TimeSpan.FromSeconds(15));
+			WaitForProcessExit(parentPid, logPath);
 
-		string stagedEngine = Path.Combine(resolvedStage, ".offlineanswer", "engine-13045");
-		if (Directory.Exists(stagedEngine))
-			StopTargetEngineProcesses(Path.Combine(runtimeDir, "engine-13045"));
+		// Older launchers do not know about the update gate. Reserve the existing
+		// single-instance mutex as well while the runtime is being replaced.
+		using var primary = new Mutex(false, Program.InstanceName);
+		try
+		{
+			if (!primary.WaitOne(TimeSpan.FromSeconds(5)))
+			{
+				AppLog.At(logPath, "update_instance_busy");
+				UpdateStateStore.MarkPhase(runtimeDir, "deferred", toVersion, fromVersion);
+				return 1;
+			}
+		}
+		catch (AbandonedMutexException) { }
 
-		bool appOnly = options.TryGetValue("--mode", out string? mode)
-			&& string.Equals(mode, "app-only", StringComparison.OrdinalIgnoreCase);
+		bool swapped;
+		string rollbackDir;
+		try
+		{
+			string stagedEngine = Path.Combine(resolvedStage, ".offlineanswer", "engine-13045");
+			if (Directory.Exists(stagedEngine))
+				StopTargetEngineProcesses(Path.Combine(runtimeDir, "engine-13045"));
 
-		if (!SwapFiles(resolvedTarget, resolvedStage, out string rollbackDir, out string? swapError, appOnly: appOnly))
+			bool appOnly = options.TryGetValue("--mode", out string? mode)
+				&& string.Equals(mode, "app-only", StringComparison.OrdinalIgnoreCase);
+			AppLog.At(logPath, "update_swap_start", new { appOnly, elapsedMs = elapsed.ElapsedMilliseconds });
+			swapped = SwapFiles(resolvedTarget, resolvedStage, out rollbackDir, out _, appOnly: appOnly);
+		}
+		finally { primary.ReleaseMutex(); }
+
+		if (!swapped)
 		{
 			AppLog.At(logPath, "update_swap_failed");
 			UpdateStateStore.RecordFailure(runtimeDir, toVersion, fromVersion);
@@ -149,6 +178,7 @@ internal static partial class UpdateApplier
 
 		UpdateStateStore.MarkPhase(runtimeDir, "verifying", toVersion, fromVersion);
 
+		AppLog.At(logPath, "update_launch", new { elapsedMs = elapsed.ElapsedMilliseconds });
 		Process? launched = TryLaunchRuntime(runtimeDir, noUpdate: false);
 		if (launched is null)
 		{
@@ -161,14 +191,14 @@ internal static partial class UpdateApplier
 
 		try
 		{
-			var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(12);
-			while (DateTime.UtcNow < deadline)
+			var startup = Stopwatch.StartNew();
+			while (startup.Elapsed < TimeSpan.FromSeconds(90))
 			{
 				UpdateState state = UpdateStateStore.Load(runtimeDir);
 				if (string.Equals(state.Phase, "completed", StringComparison.OrdinalIgnoreCase)
 					&& string.Equals(state.TargetVersion, toVersion, StringComparison.OrdinalIgnoreCase))
 				{
-					AppLog.At(logPath, "update_healthy");
+					AppLog.At(logPath, "update_healthy", new { elapsedMs = elapsed.ElapsedMilliseconds, startupMs = startup.ElapsedMilliseconds });
 					DiscardRollback(resolvedTarget);
 					return 0;
 				}
@@ -182,7 +212,7 @@ internal static partial class UpdateApplier
 					return 1;
 				}
 
-				Thread.Sleep(250);
+				Thread.Sleep(startup.ElapsedMilliseconds < 5000 ? 250 : 1000);
 			}
 
 			AppLog.At(logPath, "update_health_timeout");
@@ -233,80 +263,33 @@ internal static partial class UpdateApplier
 				if (File.Exists(targetLauncher))
 					File.Copy(targetLauncher, Path.Combine(rollbackRoot, "OfflineAnswer.exe"), overwrite: true);
 
-				if (appOnly)
+				// Full packages can contain hundreds of unchanged runtime files. Keep those
+				// in place and journal only touched entries, including obsolete dependencies.
+				var names = Directory.EnumerateFileSystemEntries(stageRuntime)
+					.Select(Path.GetFileName).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+				if (!appOnly)
 				{
-					string[] stageNames = Directory.EnumerateFileSystemEntries(stageRuntime)
-						.Select(Path.GetFileName)
-						.Where(n => !string.IsNullOrEmpty(n) && !AlwaysPreserved.Contains(n))
-						.Cast<string>()
-						.ToArray();
-
-					foreach (string name in stageNames)
+					foreach (string path in Directory.EnumerateFileSystemEntries(targetRuntime))
 					{
-						string existingPath = Path.Combine(targetRuntime, name);
-						if (File.Exists(existingPath) || Directory.Exists(existingPath))
-							CopyEntry(existingPath, Path.Combine(rollbackRuntime, name));
-					}
-
-					File.WriteAllText(
-						Path.Combine(rollbackRoot, AppOnlyEntriesFileName),
-						JsonSerializer.Serialize(stageNames),
-						new UTF8Encoding(false));
-
-					try
-					{
-						foreach (string name in stageNames)
-						{
-							string existingPath = Path.Combine(targetRuntime, name);
-							if (File.Exists(existingPath) || Directory.Exists(existingPath))
-								DeleteEntry(existingPath);
-							CopyEntry(Path.Combine(stageRuntime, name), existingPath);
-						}
-
-						File.Copy(stageLauncher, targetLauncher, overwrite: true);
-						return true;
-					}
-					catch (Exception swapEx)
-					{
-						error = swapEx.Message;
-						if (!RestoreRollback(resolvedTarget, rollbackRoot))
-							return false;
-						if (swapEx is IOException or UnauthorizedAccessException && attempt < 5)
-						{
-							Thread.Sleep(300);
-							continue;
-						}
-						return false;
+						string name = Path.GetFileName(path);
+						if (ShouldReplaceEntry(name, stageRuntime)) names.Add(name);
 					}
 				}
+				string[] touched = names.Where(name => !AlwaysPreserved.Contains(name)
+					&& !SameEntry(Path.Combine(targetRuntime, name), Path.Combine(stageRuntime, name))).ToArray();
+				foreach (string name in touched)
+					CopyEntry(Path.Combine(targetRuntime, name), Path.Combine(rollbackRuntime, name));
+				File.WriteAllText(Path.Combine(rollbackRoot, TouchedEntriesFileName),
+					JsonSerializer.Serialize(touched), new UTF8Encoding(false));
 
-				foreach (string entryPath in Directory.EnumerateFileSystemEntries(targetRuntime))
-				{
-					string name = Path.GetFileName(entryPath);
-					if (!ShouldReplaceEntry(name, stageRuntime))
-						continue;
-					CopyEntry(entryPath, Path.Combine(rollbackRuntime, name));
-				}
-
-				// Perform swap inside rollback protection.
 				try
 				{
-					foreach (string entryPath in Directory.EnumerateFileSystemEntries(targetRuntime).ToArray())
+					foreach (string name in touched)
 					{
-						string name = Path.GetFileName(entryPath);
-						if (!ShouldReplaceEntry(name, stageRuntime))
-							continue;
-						DeleteEntry(entryPath);
+						string existing = Path.Combine(targetRuntime, name);
+						DeleteEntry(existing);
+						CopyEntry(Path.Combine(stageRuntime, name), existing);
 					}
-
-					foreach (string stageEntry in Directory.EnumerateFileSystemEntries(stageRuntime))
-					{
-						string name = Path.GetFileName(stageEntry);
-						if (AlwaysPreserved.Contains(name))
-							continue;
-						CopyEntry(stageEntry, Path.Combine(targetRuntime, name));
-					}
-
 					File.Copy(stageLauncher, targetLauncher, overwrite: true);
 					return true;
 				}
@@ -358,10 +341,10 @@ internal static partial class UpdateApplier
 		{
 			Directory.CreateDirectory(targetRuntime);
 
-			string appOnlyMarker = Path.Combine(rollbackRoot, AppOnlyEntriesFileName);
-			if (File.Exists(appOnlyMarker))
+			string touchedMarker = Path.Combine(rollbackRoot, TouchedEntriesFileName);
+			if (File.Exists(touchedMarker))
 			{
-				string[] touchedNames = JsonSerializer.Deserialize<string[]>(File.ReadAllText(appOnlyMarker, Encoding.UTF8)) ?? [];
+				string[] touchedNames = JsonSerializer.Deserialize<string[]>(File.ReadAllText(touchedMarker, Encoding.UTF8)) ?? [];
 				foreach (string name in touchedNames)
 				{
 					if (string.IsNullOrEmpty(name) || AlwaysPreserved.Contains(name))
@@ -443,6 +426,12 @@ internal static partial class UpdateApplier
 
 	internal static void CleanupStaleTempDirs(string runtimeDir)
 	{
+		// A slow USB update can outlive the age threshold. Do not delete its running helper.
+		if (EventWaitHandle.TryOpenExisting(Program.UpdatingName, out var updating))
+		{
+			updating.Dispose();
+			return;
+		}
 		DateTime cutoffUtc = DateTime.UtcNow - TimeSpan.FromMinutes(2);
 
 		try
@@ -497,6 +486,37 @@ internal static partial class UpdateApplier
 		return File.Exists(stagedPath) || Directory.Exists(stagedPath);
 	}
 
+	private static bool SameEntry(string current, string staged)
+	{
+		if (!Path.Exists(current) || !Path.Exists(staged)) return false;
+		if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0) return false;
+		if (Directory.Exists(staged))
+		{
+			if (!Directory.Exists(current)) return false;
+			string[] children = Directory.GetFileSystemEntries(staged);
+			return children.Length == Directory.GetFileSystemEntries(current).Length
+				&& children.All(child => SameEntry(Path.Combine(current, Path.GetFileName(child)), child));
+		}
+		if (!File.Exists(current)) return false;
+		return SameFile(current, staged);
+	}
+
+	private static bool SameFile(string current, string staged)
+	{
+		using var left = File.OpenRead(current);
+		using var right = File.OpenRead(staged);
+		if (left.Length != right.Length) return false;
+		Span<byte> a = stackalloc byte[16384];
+		Span<byte> b = stackalloc byte[16384];
+		while (true)
+		{
+			int count = left.Read(a);
+			if (count == 0) return true;
+			right.ReadExactly(b[..count]);
+			if (!a[..count].SequenceEqual(b[..count])) return false;
+		}
+	}
+
 	private static void CopyEntry(string sourcePath, string destPath)
 	{
 		if (Directory.Exists(sourcePath))
@@ -535,12 +555,16 @@ internal static partial class UpdateApplier
 			File.Delete(path);
 	}
 
-	private static void WaitForProcessExit(int pid, TimeSpan timeout)
+	private static void WaitForProcessExit(int pid, string logPath)
 	{
 		try
 		{
 			using Process proc = Process.GetProcessById(pid);
-			proc.WaitForExit((int)timeout.TotalMilliseconds);
+			if (!proc.WaitForExit(15000))
+			{
+				AppLog.At(logPath, "update_waiting_for_exit");
+				proc.WaitForExit();
+			}
 		}
 		catch (ArgumentException)
 		{
@@ -591,12 +615,21 @@ internal static partial class UpdateApplier
 				UseShellExecute = false,
 				CreateNoWindow = true
 			};
-			if (noUpdate)
-				start.ArgumentList.Add("--no-update");
-			return Process.Start(start);
+			start.ArgumentList.Add(noUpdate ? "--no-update" : "--update-start");
+			for (int attempt = 1; ; attempt++)
+			{
+				try { return Process.Start(start); }
+				catch (System.ComponentModel.Win32Exception e) when (attempt < 5 && e.NativeErrorCode is 5 or 32 or 33)
+				{
+					// A freshly written executable can briefly be locked by a scanner.
+					Thread.Sleep(250 * attempt);
+				}
+			}
 		}
-		catch
+		catch (Exception error)
 		{
+			AppLog.At(Path.Combine(runtimeDir, "..", "OfflineAnswer.log"), "update_start_failed",
+				new { noUpdate, error.HResult, win32 = (error as System.ComponentModel.Win32Exception)?.NativeErrorCode });
 			return null;
 		}
 	}

@@ -320,6 +320,9 @@ internal static class UpdatePackageVerifier
 		"使用说明.md",
 		UpdateStateStore.FileName,
 		RuntimeProfileStore.FileName,
+		LogUploadConfig.ConfigFileName,
+		LogUploadService.StateFileName,
+		PendingGpuLoadStore.FileName,
 		UpdateConfig.MirrorsCacheFileName
 	};
 
@@ -335,6 +338,9 @@ internal static class UpdatePackageVerifier
 		"config.json",
 		".offlineanswer/update-state.json",
 		".offlineanswer/" + RuntimeProfileStore.FileName,
+		".offlineanswer/" + LogUploadConfig.ConfigFileName,
+		".offlineanswer/" + LogUploadService.StateFileName,
+		".offlineanswer/" + PendingGpuLoadStore.FileName,
 		".offlineanswer/update-mirrors.json"
 	];
 
