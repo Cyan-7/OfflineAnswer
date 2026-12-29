@@ -40,4 +40,5 @@
 # Logs & temporary files
 *.log
 /OfflineAnswer.log.*
+/OfflineAnswer-FieldTest/
 *.tmp

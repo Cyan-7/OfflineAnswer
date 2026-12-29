@@ -146,6 +146,7 @@ internal sealed class AppController : IDisposable
 		{
 			workflow = new AnswerWorkflow(new SelectionSource(host.Handle), provider, new ClipboardDestination(host.Handle))
 			{
+				FieldTestRoot = AppLog.LaunchDirectory,
 				AnswerShortcut = host.AnswerBinding?.Label,
 				ScreenshotShortcut = host.ScreenshotBinding?.Label
 			};

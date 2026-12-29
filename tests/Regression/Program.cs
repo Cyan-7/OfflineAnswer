@@ -8,6 +8,12 @@ using System.Drawing;
 using System.Text;
 using System.Text.Json;
 
+if (args is ["--exam"])
+{
+    await ExamTests.Run();
+    return;
+}
+
 if (args is ["--retrieval-vision"])
 {
     await RetrievalTests.Vision();
@@ -547,6 +553,8 @@ await UpdateTests.RunAsync();
 await ModelManagerTests.RunAsync();
 
 // 14. Background incremental gzip log uploader.
+await ExamTests.Run();
+await AnswerTests.CheckFieldTestLog();
 await LogUploadTests.RunAsync();
 
 Console.WriteLine("ALL REGRESSION TESTS PASSED: placement, side/dropdown placement, hardware, chunking, workflow safety, cross-target rerun, image byte caps, streaming coalescing benchmark, spring physics, OCR cache keys, budget trimming, rapid index toggle, log redaction, endpoint credentials, strict URLs, SSE completion, code formatter, draft merge, model options, rich text, clipboard fidelity, recovery, local data checks, auto-update, and model manager.");

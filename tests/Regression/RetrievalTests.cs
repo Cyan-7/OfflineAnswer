@@ -51,6 +51,7 @@ internal static class RetrievalTests
     internal static async Task Run()
     {
         await CheckTeacherAnswers();
+        await CheckWorkedAnswer();
         CheckTextbook();
         const string doc = """
             ### 1. 在下列物理文件中，（B）最不适合对文件进行随机访问。
@@ -149,6 +150,29 @@ internal static class RetrievalTests
             !pages[1].Contains("two", StringComparison.OrdinalIgnoreCase))
             throw new Exception("PDF OCR page order: " + string.Join(" | ", pages));
         Console.WriteLine("Strict question retrieval and PDF OCR passed.");
+    }
+
+    private static async Task CheckWorkedAnswer()
+    {
+        const string stem = "初始门限为16 MSS，窗口为24 MSS。\n超时后的门限是多少？\n经过4 RTT后窗口是多少？";
+        const string steps = "门限减半为12 MSS。\n第一轮=2\n第二轮=4\n第三轮=8\n第四轮=16";
+        string explanation = " （" + new string('长', 700) + "）答案为16。";
+        using var f = new Fixture(stem + "\n答：" + steps + explanation);
+        await f.Refresh();
+        string pasted = stem.Replace("\n", "\\\r\n").Replace(" MSS", "MSS").Replace("4 RTT", "4RTT");
+        const string expected = "参考要点：" + steps;
+        if (await f.Image(pasted) != expected || await f.Image(stem) != expected ||
+            f.Model.FindReference(pasted, 8192).Text != expected + explanation ||
+            f.Model.Library.TeacherAnswer(pasted) != null)
+            throw new Exception("Worked answer lost its last step or bypassed verification");
+        foreach (string changed in new[] { pasted.Replace("24", "-24"), pasted.Replace("4RTT", "5RTT"),
+            pasted.Replace("16MSS，窗口为24", "24MSS，窗口为16"), pasted.Replace("窗口", "非窗口"),
+            stem.Replace("。\n", "。\\\n"), pasted.Replace("24", @"C:\24") })
+            await f.Check(changed);
+        var question = LibraryQuestions.Parse(stem, false)!;
+        if (LibraryQuestions.Format(question, steps + explanation.Replace("为16", "为15"), 256).Contains("第四轮") ||
+            LibraryQuestions.Format(question, steps + explanation, 12).Length != 0)
+            throw new Exception("Unconfirmed or oversized result in reference");
     }
 
     private static async Task CheckTeacherAnswers()

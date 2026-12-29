@@ -56,6 +56,9 @@ function New-CleanZipFromDirectory([string]$SourceDir, [string]$ZipPath) {
 }
 
 function Assert-NoForbiddenFiles([string]$StageDir, [bool]$ForbidConfigAndLibrary) {
+    if (Test-Path -LiteralPath (Join-Path $StageDir 'OfflineAnswer-FieldTest')) {
+        throw 'Private field-test opt-in and recorded samples must never be packaged for release.'
+    }
     $forbidden = @()
     $forbidden += @(Get-ChildItem -LiteralPath $StageDir -Recurse -Include '*.pdb', '*.log', '*.gguf' -ErrorAction SilentlyContinue | Where-Object { $_ })
     $runtimeDir = Join-Path $StageDir '.offlineanswer'

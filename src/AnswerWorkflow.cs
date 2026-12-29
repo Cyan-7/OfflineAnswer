@@ -130,6 +130,7 @@ internal sealed class AnswerWorkflow(
 	public bool IsRunning => activeRun != null;
 
 	internal string? AnswerShortcut { get; set; }
+	internal string? FieldTestRoot { get; init; }
 	internal string? ScreenshotShortcut { get; set; }
 	internal string? AnswerOrigin => showingTransientFailure ? null
 		: (historyIndex >= 0 && historyIndex < history.Count ? history[historyIndex].Origin.FullLabel : null);
@@ -538,7 +539,7 @@ internal sealed class AnswerWorkflow(
 			var runToken = linked.Token;
 			var elapsed = Stopwatch.StartNew();
 			onCaptured(replay.Window);
-			await ExecuteRecordAsync(record, replay, elapsed, runToken);
+			await ExecuteRecordAsync(record, replay, elapsed, runToken, rerun: true);
 		}
 		catch (OperationCanceledException) when (record.Removed) { }
 		catch (OperationCanceledException)
@@ -610,8 +611,10 @@ internal sealed class AnswerWorkflow(
 		return record;
 	}
 
-	private async Task ExecuteRecordAsync(AnswerRecord record, CapturedQuestion captured, Stopwatch elapsed, CancellationToken token)
+	private async Task ExecuteRecordAsync(AnswerRecord record, CapturedQuestion captured, Stopwatch elapsed, CancellationToken token, bool rerun = false)
 	{
+		using var test = FieldTestLog.Begin(FieldTestRoot);
+		Exception? failure = null;
 		try
 		{
 			await GenerateAndDeliverAsync(record, captured, elapsed, token);
@@ -631,6 +634,22 @@ internal sealed class AnswerWorkflow(
 			record.DeliveryPending = false;
 			if (historyIndex >= 0 && historyIndex < history.Count && history[historyIndex] == record)
 				PublishRecord(record);
+		}
+		catch (Exception error)
+		{
+			failure = error;
+			throw;
+		}
+		finally
+		{
+			if (test != null && !record.Removed)
+			{
+				var reason = failure == null ? record.EndReason : GenerationInterrupted.Classify(failure);
+				await test.SaveAsync(captured.Content, record.Origin, rerun, liveBuffer?.ToString() ?? "",
+					record.Phase == AnswerPhase.Complete ? record.Presentation?.Plain : null,
+					liveReference, record.Delivery, failure == null ? record.Phase : AnswerPhase.Failed,
+					reason, failure?.GetType().Name, elapsed.ElapsedMilliseconds);
+			}
 		}
 	}
 

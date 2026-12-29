@@ -36,7 +36,8 @@ internal static class AnswerInstructions
 		return match.Success ? match.Groups[1].Value : null;
 	}
 
-	internal static object[] Messages(Question question, string reference = "", bool compact = false, bool local = false, bool conciseVision = false)
+	internal static object[] Messages(Question question, string reference = "", bool compact = false, bool local = false, bool conciseVision = false,
+		ExamPaper? paper = null, string? correction = null)
 	{
 		string input = question.Text;
 		bool image = !question.Image.IsEmpty;
@@ -59,8 +60,14 @@ internal static class AnswerInstructions
 			if (image && local && reference.StartsWith("参考答案内容：", StringComparison.Ordinal) &&
 				(question.Text == ScreenshotLabel || string.IsNullOrWhiteSpace(question.Text)))
 				input = "在截图中核对参考答案内容，找到对应选项。只输出该选项在截图左侧标注的大写字母，多选连写。不要输出题号、选项文字或解释。";
+			if (image && local && reference.StartsWith("参考要点：", StringComparison.Ordinal) &&
+				(question.Text == ScreenshotLabel || string.IsNullOrWhiteSpace(question.Text)))
+				input = "逐项核对截图中的条件、数字与参考要点。条件一致时按参考要点的计算方法和结果，按小问简洁作答，保留单位。条件有差异时按截图重新解答。";
 			input = $"参考资料（可选）：\n{reference}\n\n原题：\n{input}";
 		}
+		if (paper?.Instruction() is { Length: > 0 } rule)
+			system += "\n" + rule + (image ? " 若识别与画面不一致，以原图为准。" : "");
+		if (correction != null) system += "\n" + correction;
 		if (compact) system += "\n精简表达，优先完整回答所有要求。";
 
 		object content = image

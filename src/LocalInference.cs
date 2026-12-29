@@ -22,31 +22,49 @@ internal static class LocalInference
 	internal static async Task<InferenceMetrics> RunAsync(HttpClient client, Uri address, string model, int context, Question question,
 		string reference, Func<AnswerChunk, ValueTask> emit, CancellationToken token,
 		int? reasoningBudget = null, CancellationToken exited = default, bool recovering = false, double? temperature = null, int seed = 42,
-		TimeProvider? clock = null, string? load = null)
+		TimeProvider? clock = null, string? load = null, ExamRequest? exam = null)
 	{
+		if (question.Image.IsEmpty && exam is { Strategy.SpecialtyPrompts: true, Paper.Independent: true } &&
+			(reference.Length == 0 || exam.References.Length == exam.Paper.Parts.Length))
+			return await RunPartsAsync(client, address, model, context, reference, emit, token, reasoningBudget,
+				exited, recovering, temperature, seed, clock, load, exam).ConfigureAwait(false);
+		var promptPaper = exam?.Strategy.SpecialtyPrompts == true ? exam.Paper : null;
+		if (question.Image.IsEmpty && exam?.Strategy.QualityCheck == true &&
+			promptPaper is { Kind: ExamKind.Judgment, SimpleHeader: true, TrueMark: not null, Parts.Length: 1 } judge &&
+			!System.Text.RegularExpressions.Regex.IsMatch(judge.Parts[0], @"改正|解释|理由|说明原因|解析|正确打|错误打"))
+		{
+			// Ask for the truth value. Map it to the user's symbols only after the
+			// whole answer is available. Small models otherwise invert 0/1 easily.
+			question = new Question("判断正误，只回答对或错。\n" + LibraryQuestions.Number.Replace(judge.Parts[0], "", 1));
+			promptPaper = judge with { TrueMark = null, FalseMark = null };
+		}
 		bool conciseVision = !question.Image.IsEmpty && (string.IsNullOrWhiteSpace(question.Text) || question.Text == AnswerInstructions.ScreenshotLabel)
 			&& string.Equals(Path.GetFileName(model), AppSettings.SmallModel, StringComparison.OrdinalIgnoreCase);
 		long started = Stopwatch.GetTimestamp();
 		bool retryLoop = false;
+		string? correction = null;
 		for (int attempt = recovering ? 1 : 0; attempt < 2; attempt++)
 		{
 			token.ThrowIfCancellationRequested();
 			bool retry = attempt != 0;
 			if (retry && !recovering)
 			{
-				if (!retryLoop) reference = "";
-				await emit(new(ReplaceText: "", Stage: "重新作答", ReferenceSource: retryLoop ? null : "")).ConfigureAwait(false);
+				bool retain = retryLoop || correction != null;
+				if (!retain) reference = "";
+				await emit(new(ReplaceText: "", Stage: "重新作答", ReferenceSource: retain ? null : "")).ConfigureAwait(false);
 			}
 
 			// The engine counts the actual prompt (including image tokens) and stops at the
 			// context boundary with context shifting disabled. Never cut the original input.
 			int maxReasoning = ReasoningLimit(context);
-			int budget = retry || !question.Image.IsEmpty || context < 2048
+			int budget = (retry && correction == null) || !question.Image.IsEmpty || context < 2048
 				? 0 : Math.Clamp(reasoningBudget ?? maxReasoning, 0, maxReasoning);
+			if (correction != null) budget = Math.Min(maxReasoning, Math.Max(96, budget * 2));
 			var body = new
 			{
 				model,
-				messages = AnswerInstructions.Messages(question, reference, retry, local: true, conciseVision: conciseVision),
+				messages = AnswerInstructions.Messages(question, reference, retry, local: true, conciseVision: conciseVision,
+					paper: promptPaper, correction: correction),
 				chat_template_kwargs = new { enable_thinking = budget > 0 },
 				reasoning_budget_tokens = budget,
 				max_tokens = context,
@@ -57,6 +75,8 @@ internal static class LocalInference
 				stream_options = new { include_usage = true },
 				stream = true
 			};
+			FieldTestLog.Current?.Add("inference_input", new { attempt = attempt + 1, reference, question.Text,
+				seed, context, body.temperature, budget, body.repeat_penalty, retry, recovering });
 			using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(address, "v1/chat/completions"))
 			{
 				Content = JsonContent.Create(body)
@@ -82,6 +102,7 @@ internal static class LocalInference
 				using var stream = await response.Content.ReadAsStreamAsync(monitor.Token).ConfigureAwait(false);
 				var result = await SseChatStream.ReadAsync(stream, emit, monitor.Token, sent, trace.Metrics, monitor,
 					budget > 0 ? new ReasoningLoopDetector() : null).ConfigureAwait(false);
+				FieldTestLog.Current?.Add("inference_output", new { attempt = attempt + 1, result.Status, answer = result.Content });
 				bool empty = string.IsNullOrWhiteSpace(result.Content);
 				trace.Finish = GenerationEndReason.Completed.ToString();
 				switch (result.Status)
@@ -94,11 +115,24 @@ internal static class LocalInference
 						continue;
 					case SseFinishStatus.Stop when !empty:
 						trace.Metrics.RawAnswerChars = result.Content.Length;
-						if (conciseVision && AnswerInstructions.BareOption(result.Content) is { } option)
+						var review = question.Image.IsEmpty && exam?.Strategy.QualityCheck == true
+							? AnswerReview.Inspect(exam.Paper, result.Content) : new AnswerReview(result.Content);
+						if (review.Issue != null && !retry)
 						{
-							trace.Metrics.BareOptionNormalized = true;
-							trace.Metrics.AnswerChars = option.Length;
-							await emit(new(ReplaceText: option)).ConfigureAwait(false);
+							FieldTestLog.Current?.Add("quality_retry", new { review.Issue, budget });
+							correction = review.Correction;
+							trace.Finish = "quality_retry";
+							continue;
+						}
+						string output = conciseVision && AnswerInstructions.BareOption(result.Content) is { } option
+							? option : review.Text;
+						FieldTestLog.Current?.Add("quality_result", new { review.Issue, retried = correction != null,
+							shadowAgreement = exam?.Shadow == null ? (bool?)null : LibraryQuestions.SameAnswer(exam.Shadow, output) });
+						if (output != result.Content)
+						{
+							trace.Metrics.BareOptionNormalized = conciseVision;
+							trace.Metrics.AnswerChars = output.Length;
+							await emit(new(ReplaceText: output)).ConfigureAwait(false);
 						}
 						var completed = result.Metrics with { Retried = retry };
 						if (retry)
@@ -134,5 +168,52 @@ internal static class LocalInference
 			}
 		}
 		throw new UnreachableException();
+	}
+
+	private static async Task<InferenceMetrics> RunPartsAsync(HttpClient client, Uri address, string model,
+		int context, string reference, Func<AnswerChunk, ValueTask> emit, CancellationToken token,
+		int? reasoningBudget, CancellationToken exited, bool recovering, double? temperature, int seed,
+		TimeProvider? clock, string? load, ExamRequest exam)
+	{
+		var paper = exam.Paper!;
+		var totals = new InferenceMetrics();
+		var watch = Stopwatch.StartNew();
+		var lines = new List<string>();
+		int? each = exam.Strategy.FixedBudget != null || !exam.Strategy.DynamicBudget
+			? reasoningBudget : reasoningBudget / Math.Min(paper.Parts.Length, 4);
+		for (int i = 0; i < paper.Parts.Length; i++)
+		{
+			token.ThrowIfCancellationRequested();
+			var sub = exam.ForPart(i);
+			var answer = new System.Text.StringBuilder();
+			async ValueTask Collect(AnswerChunk chunk)
+			{
+				if (chunk.Stage != null) await emit(new(Stage: chunk.Stage)).ConfigureAwait(false);
+				if (chunk.ReplaceText != null) answer.Clear().Append(chunk.ReplaceText);
+				else answer.Append(chunk.Delta);
+			}
+			FieldTestLog.Current?.Add("part", new { index = i, number = paper.Numbers[i] });
+			var sample = await RunAsync(client, address, model, context, new Question(paper.Parts[i]),
+				reference.Length == 0 ? "" : exam.References[i], Collect, token, each, exited,
+				recovering, temperature, seed, clock, load, sub).ConfigureAwait(false);
+			var line = $"{paper.Numbers[i]}. {answer.ToString().Trim()}";
+			lines.Add(line);
+			string visible = i == 0 ? line : "\n" + line;
+			totals.FirstAnswerMs ??= watch.Elapsed.TotalMilliseconds;
+			await emit(new(Delta: visible)).ConfigureAwait(false);
+			totals.AnswerChars += visible.Length;
+			totals.ThinkingChars += sample.ThinkingChars;
+			totals.GeneratedTokens += sample.GeneratedTokens;
+			totals.EvaluatedTokens += sample.EvaluatedTokens;
+			totals.PromptEvalMs += sample.PromptEvalMs;
+			totals.PredictedMs += sample.PredictedMs;
+			totals.FirstTokenMs ??= sample.FirstTokenMs;
+			totals.Retried |= sample.Retried;
+		}
+		if (totals.PredictedMs > 0) totals.GenTps = 1000 * totals.GeneratedTokens / totals.PredictedMs;
+		if (totals.PromptEvalMs > 0) totals.PromptTps = 1000 * totals.EvaluatedTokens / totals.PromptEvalMs;
+		FieldTestLog.Current?.Add("batch_result", new { count = lines.Count,
+			shadowAgreement = exam.Shadow == null ? (bool?)null : LibraryQuestions.SameAnswer(exam.Shadow, string.Join('\n', lines)) });
+		return totals;
 	}
 }

@@ -68,6 +68,11 @@ internal static class LogUploadTests
 
 			var cfg = new LogUploadConfig(true, "https://telemetry.example.com/v1/logs", "test-secret", false);
 			using var svc = new LogUploadService(runtimeDir, temp.FullName, cfg, handler);
+			var privateDir = temp.CreateSubdirectory(FieldTestLog.Folder).CreateSubdirectory("2026-12-29");
+			File.WriteAllText(Path.Combine(privateDir.FullName, "answers.jsonl"),
+				"{\"schema\":1,\"kind\":\"private\",\"question\":\"PRIVATE_CANARY\"}\n");
+			Check(!svc.HasPendingLogs() && await svc.FlushOnceAsync(default) == 0 && received.Count == 0,
+				"Private test files must never trigger an upload");
 
 			// Initial upload: skips non-JSON line, holds back incomplete trailing line.
 			string line1 = "{\"schema\":1,\"seq\":1,\"kind\":\"session_start\"}\n";
@@ -109,6 +114,7 @@ internal static class LogUploadTests
 
 			// FlushBeforeExit: zero HTTP calls when nothing new exists.
 			int beforeExit = received.Count;
+			Check(received.All(r => !r.Body.Contains("PRIVATE_CANARY")), "Private test content in uploaded data");
 			Check(!svc.HasPendingLogs() && svc.FlushBeforeExit(TimeSpan.FromSeconds(2)) == 0 && received.Count == beforeExit,
 				"FlushBeforeExit uploaded when no new log lines existed");
 

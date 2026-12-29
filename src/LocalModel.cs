@@ -32,6 +32,9 @@ internal sealed class LocalModel(string root, AppSettings settings, LibraryIndex
 	// Non-default values are used by the opt-in offline quality comparison only.
 	internal double? Temperature { get; init; }
 	internal int Seed { get; init; } = 42;
+	internal AnswerStrategy Strategy { get; init; } = AnswerStrategy.Load(AppLog.LaunchDirectory);
+	internal bool MeasurePartialOffload { get; init; }
+	internal int? MeasureBatchThreads { get; init; }
 	internal EngineSlot Slot { get; init; } = new();
 	internal VisionPreference Preference { get; init; } = new();
 	private EngineSession? session;
@@ -192,11 +195,28 @@ internal sealed class LocalModel(string root, AppSettings settings, LibraryIndex
 			}
 			if (crashed is { Plan.UseGpu: true })
 				plans.RemoveAll(next => InferencePlanner.SkipAfter(crashed, next, crash));
+			string? cpuName = InferenceTrace.CpuName();
+			var preference = Strategy.PreferDevice(plans, devices, HostId, model.File, effectiveMode, cpu,
+				cpuName, mem.TotalPhysMiB, Profiles, image, DateTimeOffset.UtcNow);
+			if (preference != null) decisions.Add(new { reason = preference });
+			if (AppLog.OfflineEvaluation && MeasurePartialOffload)
+			{
+				// Explicit diagnostic only. Never try to fit the complete 4B model on a P400.
+				plans.RemoveAll(c => c.Gpu is not { IsDiscrete: true, Measured: true, SafeVramMiB: >= 1024 }
+					|| c.Plan.Tier == AccelerationTier.SafeGpu);
+				if (plans.Count == 0) throw new AnswerUnavailableException("No suitable discrete adapter for partial offload.");
+				var partial = plans[0];
+				plans.Clear();
+				plans.Add(partial with { Plan = partial.Plan with { GpuLayers = "4", OffloadMmproj = false, LazyMmproj = true } });
+			}
+			if (AppLog.OfflineEvaluation && MeasureBatchThreads is int count)
+				for (int i = 0; i < plans.Count; i++)
+					plans[i] = plans[i] with { Plan = plans[i].Plan with { BatchThreads = Math.Clamp(count, 1, cpu.Logical) } };
 			AppLog.Event("plan", new
 			{
 				load, requirement, decisions, model = InferenceTrace.Model(model.File), engine = "13045", weightsMib = MiB(weights),
 				projectorMib = vision ? MiB(projector) : 0, image, removable, vulkan, requestedContext = model.ContextSize,
-				gpuMode = effectiveMode, configuredGpuMode = settings.GpuMode, settings.Threads, cpuName = InferenceTrace.CpuName(), cpu,
+				gpuMode = effectiveMode, configuredGpuMode = settings.GpuMode, settings.Threads, cpuName, cpu,
 				ramAvailableMib = ram, ramTotalMib = mem.TotalPhysMiB,
 				commitAvailMib = mem.AvailCommitMiB, commitTotalMib = mem.TotalCommitMiB,
 				devices = devices.Select(g => new { g.Device, g.Name, g.VendorId, g.DeviceId, g.Driver, g.IsDiscrete,
@@ -365,6 +385,7 @@ internal sealed class LocalModel(string root, AppSettings settings, LibraryIndex
 				stats.RetrievalMs = watch.ElapsedMilliseconds - retrievalStart;
 				stats.ReferenceChars = stats.AnswerChars = teacher.Answer.Length;
 				stage = "teacher_answer";
+				FieldTestLog.Current?.Add("teacher_answer", new { teacher.Source, teacher.Answer });
 				await emit(new(Delta: teacher.Answer, ReferenceSource: teacher.Source)).ConfigureAwait(false);
 				firstTextMs = watch.ElapsedMilliseconds;
 				outcome = "ok";
@@ -483,14 +504,16 @@ internal sealed class LocalModel(string root, AppSettings settings, LibraryIndex
 		int context = plan.EffectiveContextSize;
 		var timer = Stopwatch.StartNew();
 		string reference = "";
+		var exam = new ExamRequest(Strategy);
+		if (!image) exam.Read(question.Text);
 		if (!recovering && retrievalEnabled && (!image || context >= 2048 && HasImageSources))
 		{
 			await emit(new(Stage: "检索资料")).ConfigureAwait(false);
 			try
 			{
 				var found = image
-					? await ScreenshotReferenceAsync(question.Image, context, token).ConfigureAwait(false)
-					: FindReference(question.Text, context);
+					? await ScreenshotReferenceAsync(question.Image, context, token, exam).ConfigureAwait(false)
+					: FindReference(question.Text, context, exam);
 				reference = found.Text;
 				if (found.Source != null)
 					await emit(new(ReferenceSource: found.Source)).ConfigureAwait(false);
@@ -506,14 +529,20 @@ internal sealed class LocalModel(string root, AppSettings settings, LibraryIndex
 		stats.ReferenceChars = reference.Length;
 		stats.ColdStart = coldStart;
 		var history = Profiles.History(candidate, image, DateTimeOffset.UtcNow);
-		int budget = AdaptivePolicy.Budget(plan, image, history);
+		int baseline = AdaptivePolicy.Budget(plan, image, history);
+		int budget = recovering ? 0 : exam.Budget(model.File, context, image, baseline, history.GenTps);
+		FieldTestLog.Current?.Add("exam", new { exam.Paper, exam.Match, exam.Shadow, budget, baseline,
+			Strategy.DynamicBudget, Strategy.SpecialtyPrompts, Strategy.QualityCheck, Strategy.ShadowLookup,
+			retrievalEnabled, hasReference = reference.Length > 0, history.GenTps, device = plan.DeviceArg,
+			cpu = InferenceTrace.CpuName(), gpu = candidate.Gpu?.Name, plan.GpuLayers,
+			actualLayers = engine.OffloadedLayers, plan.DecodeThreads, plan.BatchThreads });
 		double beforeSendMs = requestTime.Elapsed.TotalMilliseconds;
 		engine.BeginRequest();
 		InferenceMetrics sample;
 		try
 		{
 			sample = await LocalInference.RunAsync(engine.Client, engine.Address, model.File, context,
-				question, recovering ? "" : reference, emit, token, budget, engine.ExitToken, recovering, Temperature, Seed, load: engine.LoadId).ConfigureAwait(false);
+				question, recovering ? "" : reference, emit, token, budget, engine.ExitToken, recovering, Temperature, Seed, load: engine.LoadId, exam: exam).ConfigureAwait(false);
 		}
 		catch (OperationCanceledException) when (!lifetime.IsCancellationRequested)
 		{
@@ -532,8 +561,8 @@ internal sealed class LocalModel(string root, AppSettings settings, LibraryIndex
 		AppLog.Event("tuning", new
 		{
 			load = engine.LoadId, image, coldStart, promptAccepted = updated.PromptSamples > history.PromptSamples, retrievalMs = retrieval, retrievalEnabled, referenceChars = reference.Length, sample.Retried,
-			budget, nextBudget = updated.Budget,
-			floor = AdaptivePolicy.Floor(plan, image), updated.Trend, updated.ValidSamples,
+			budget, baseline, nextBudget = exam.Budget(model.File, context, image, updated.Budget, updated.GenTps),
+			floor = Math.Min(budget, AdaptivePolicy.Floor(plan, image)), updated.Trend, updated.ValidSamples,
 			accepted = !sample.Retried && sample.GeneratedTokens >= 32 && sample.GenTps is > 0 and <= 10000, previousTps = history.GenTps, emaTps = updated.GenTps,
 			sampleReason = sample.Retried ? "retry" : sample.GeneratedTokens < 32 ? "short" :
 				sample.GenTps is not (> 0 and <= 10000) ? "invalid_rate" : "accepted",
@@ -612,7 +641,7 @@ internal sealed class LocalModel(string root, AppSettings settings, LibraryIndex
 	internal Func<ReadOnlyMemory<byte>, CancellationToken, Task<string>> Recognize { get; init; } = PaddleOcr.WithFallbackAsync;
 
 	internal async Task<(string Text, string? Source)> ScreenshotReferenceAsync(ReadOnlyMemory<byte> bytes,
-		int context, CancellationToken token)
+		int context, CancellationToken token, ExamRequest? exam = null)
 	{
 		if (!retrievalEnabled || context < 2048 || !HasImageSources) return ("", null);
 		using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -625,6 +654,7 @@ internal sealed class LocalModel(string root, AppSettings settings, LibraryIndex
 		try
 		{
 			recognized = await Recognize(bytes, timeout.Token).WaitAsync(timeout.Token).ConfigureAwait(false);
+			FieldTestLog.Current?.Add("ocr_text", recognized);
 			result = string.IsNullOrWhiteSpace(recognized) ? "empty" : "read";
 			if (result != "read" || recognized.Contains('\uFFFD')) return ("", null);
 			token.ThrowIfCancellationRequested();
@@ -634,6 +664,7 @@ internal sealed class LocalModel(string root, AppSettings settings, LibraryIndex
 				return ("", null);
 			}
 			string query = recognized.ReplaceLineEndings("\n").Trim();
+			exam?.Read(query);
 			int budget = Math.Min(256, context / 2 - EstimateTokens(query) - 384);
 			ocrBudget = budget;
 			if (budget < 80)
@@ -641,7 +672,7 @@ internal sealed class LocalModel(string root, AppSettings settings, LibraryIndex
 				matchKind = "skipped_budget";
 				return ("", null);
 			}
-			var reference = Retrieve(query, budget, image: true);
+			var reference = Retrieve(query, budget, image: true, exam);
 			if (reference.Source != null)
 				matchKind = reference.Source == "课程题库" ? "course_bank" : "library_passage";
 			return reference;
@@ -660,25 +691,30 @@ internal sealed class LocalModel(string root, AppSettings settings, LibraryIndex
 		}
 	}
 
-	internal (string Text, string? Source) FindReference(string question, int context)
+	internal (string Text, string? Source) FindReference(string question, int context, ExamRequest? exam = null)
 	{
 		int budget = Math.Min(context / 4, context / 2 - EstimateTokens(question) - 256);
 		if (!retrievalEnabled || budget < 80) return ("", null);
-		return Retrieve(question.ReplaceLineEndings("\n").Trim(), budget, image: false);
+		return Retrieve(question.ReplaceLineEndings("\n").Trim(), budget, image: false, exam);
 	}
 
-	private (string Text, string? Source) Retrieve(string query, int budget, bool image)
+	private (string Text, string? Source) Retrieve(string query, int budget, bool image, ExamRequest? exam)
 	{
-		string[] parts = LibraryQuestions.SplitQuery(query);
+		var paper = exam?.Paper ?? (Strategy.ParsePaper ? ExamPaper.Read(query) : null);
+		string[] parts = paper?.Parts ?? LibraryQuestions.SplitQuery(query);
 		if (parts.Length == 0) return ("", null);
 		var extracts = new List<string>();
+		var evidence = new List<(LibraryQuestions.Question, string)>();
+		var excerpts = new List<string>();
 		string? source = null;
 		foreach (string part in parts)
 		{
 			var question = LibraryQuestions.Parse(part, document: false);
 			if (question == null) return ("", null);
 			var hit = Library.Resolve(question);
-			if (hit.Conflict) return ("", null);
+			FieldTestLog.Current?.Add("library_lookup", new { options = question.Options.Length, hit.Conflict,
+				hit.Source, hit.Answer, hit.TeacherAnswer });
+			if (hit.Conflict) { exam?.Conflict(); return ("", null); }
 			string? answer = hit.Answer;
 			string? origin = hit.Source;
 			if (courseAnswers.Value.Find(part) is string key)
@@ -686,7 +722,9 @@ internal sealed class LocalModel(string root, AppSettings settings, LibraryIndex
 				// The packaged bank verifies the complete question including option order.
 				// Resolve its key against those options too, never expose its answer letters.
 				string? bank = LibraryQuestions.Parse(part, document: false, bankKey: key)?.Answer;
-				if (bank == null || answer != null && !LibraryQuestions.SameAnswer(answer, bank)) return ("", null);
+				FieldTestLog.Current?.Add("course_lookup", new { key, answer = bank });
+				if (bank == null || answer != null && !LibraryQuestions.SameAnswer(answer, bank))
+				{ exam?.Conflict(); return ("", null); }
 				answer = bank;
 				origin = "课程题库";
 			}
@@ -694,15 +732,21 @@ internal sealed class LocalModel(string root, AppSettings settings, LibraryIndex
 			{
 				if (parts.Length > 1 || question.Options.Length > 0 || LibraryQuestions.LooksLikeQuiz(part))
 					return ("", null);
-				return FindNotes(part, budget, image);
+				var notes = FindNotes(part, budget, image);
+				if (notes.Source != null) exam?.Notes();
+				return notes;
 			}
+			evidence.Add((question, answer));
 			string excerpt = LibraryQuestions.Format(question, answer, budget);
 			if (excerpt.Length == 0) return ("", null);
+			excerpts.Add(excerpt);
 			extracts.Add(parts.Length == 1 ? excerpt : $"第{extracts.Count + 1}道题（按原题顺序）{excerpt}");
 			source ??= origin;
 		}
 		string result = string.Join("\n\n", extracts);
-		return EstimateTokens(result) <= budget ? (result, source) : ("", null);
+		if (EstimateTokens(result) > budget) return ("", null);
+		exam?.Exact(evidence, Library.Status is { Indexing: false, FailedFiles: 0 }, excerpts.ToArray());
+		return (result, source);
 	}
 
 	private (string Text, string? Source) FindNotes(string query, int budget, bool image)

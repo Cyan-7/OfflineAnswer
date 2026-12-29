@@ -408,6 +408,107 @@ internal static class AnswerTests
 		}
 	}
 
+	internal static async Task CheckQualityRetry(ExamRequest exam)
+	{
+		var batch = new ExamRequest(new());
+		batch.Read(ExamTests.Heading.Replace("√", "0").Replace("×", "1") +
+			"9. " + ExamTests.Statement + "\n10. TCP 是面向连接的协议。");
+		var split = new Replies(("stop", "错误"), ("stop", "正确"));
+		using (var client = new HttpClient(split))
+		{
+			string lines = "";
+			await LocalInference.RunAsync(client, new Uri("http://127.0.0.1/"), AppSettings.SmallModel, 4096,
+				new("source"), "", chunk => { lines = chunk.ReplaceText ?? lines + chunk.Delta; return ValueTask.CompletedTask; },
+				default, 128, exam: batch);
+			string[] inputs = split.Requests.Select(r => r.GetProperty("messages")[1].GetProperty("content").GetString()!).ToArray();
+			if (lines != "9. 1\n10. 0" || inputs.Length != 2 || inputs[0].Contains("面向连接") ||
+				inputs[1].Contains("无连接") || inputs.Any(t => t.Contains("共10题")))
+				throw new Exception("Batch lost numbering, truth mapping, or isolation");
+		}
+		foreach (var second in new[] { "B", "E" })
+		{
+			var handler = new Replies(("stop", "Z"), ("stop", second));
+			using var client = new HttpClient(handler);
+			string answer = "";
+			var metrics = await LocalInference.RunAsync(client, new Uri("http://127.0.0.1/"), "model", 4096,
+				new(ExamTests.MC + ExamTests.Choice), "evidence", chunk =>
+				{ answer = chunk.ReplaceText ?? answer + chunk.Delta; return ValueTask.CompletedTask; },
+				default, 64, exam: exam);
+			if (handler.Requests.Count != 2 || !metrics.Retried || answer != second ||
+				handler.Requests[1].GetProperty("reasoning_budget_tokens").GetInt32() != 128 ||
+				!handler.Requests[1].GetProperty("messages")[1].GetProperty("content").GetString()!.Contains("evidence"))
+				throw new Exception("Quality retry must keep evidence and stop after one retry");
+		}
+		Console.WriteLine("Quality check: bounded retry, preserved reference, replacement and higher allowance passed.");
+	}
+
+	internal static async Task CheckFieldTestLog()
+	{
+		var root = Directory.CreateTempSubdirectory("oa-private-test-");
+		string? previous = AppLog.Request.Value;
+		try
+		{
+			var binding = HotkeyBinding.Parse("Ctrl+L")!;
+			string text = "原题\n" + new string('甲', 1500);
+			using var f = new Fixture { Input = new(new(text), 0, 1), Response = "**测试结果**" };
+			var flow = new AnswerWorkflow(f, f, f, () => 1) { FieldTestRoot = root.FullName };
+			var folder = Path.Combine(root.FullName, FieldTestLog.Folder);
+			string marker = Path.Combine(folder, FieldTestLog.Marker);
+			await flow.RunAsync(binding, _ => { }, default);
+			if (Directory.Exists(folder)) throw new Exception("Recorder enabled by default");
+			Directory.CreateDirectory(folder);
+			File.WriteAllText(marker, Guid.NewGuid().ToString("N"));
+			await flow.RunAsync(binding, _ => { }, default);
+			if (Directory.GetDirectories(folder).Length != 0) throw new Exception("Old opt-in survived update");
+			File.WriteAllText(marker, FieldTestLog.Build);
+			AppLog.Request.Value = "fieldtest001";
+			await flow.RunAsync(binding, _ => { }, default);
+			AppLog.Request.Value = "fieldtest002";
+			await flow.RerunCurrentAsync(_ => { }, default);
+			byte[] image = [137, 80, 78, 71];
+			f.Input = new(new(AnswerInstructions.ScreenshotLabel, image, "image/png"), 0, 1);
+			AppLog.Request.Value = "fieldtest003";
+			var local = new AnswerWorkflow(f, new TestStream(), f, () => 1) { FieldTestRoot = root.FullName };
+			await local.RunAsync(binding, _ => { }, default);
+			AppLog.Request.Value = "fieldtest004";
+			var partial = new AnswerWorkflow(f, new StreamFixture(GenerationEndReason.Stalled), f)
+				{ FieldTestRoot = root.FullName };
+			await partial.RunAsync(binding, _ => { }, default);
+			File.Delete(marker);
+			await flow.RunAsync(binding, _ => { }, default);
+			var logs = Directory.GetFiles(folder, "answers.jsonl", SearchOption.AllDirectories);
+			var rows = logs.SelectMany(File.ReadAllLines).Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToArray();
+			if (rows.Length != 4 || rows[0].GetProperty("question").GetString() != text ||
+				rows[0].GetProperty("answer").GetString() != f.Response || rows[0].GetProperty("copy_text").GetString() != "测试结果" ||
+				rows[0].GetProperty("question_id").GetString() != rows[1].GetProperty("question_id").GetString() ||
+				!rows[1].GetProperty("rerun").GetBoolean() || rows[2].GetProperty("request").GetString() != "fieldtest003" ||
+				rows[2].GetProperty("answer").GetString() != "B" || rows[3].GetProperty("phase").GetString() != "Partial" ||
+				rows[3].GetProperty("answer").GetString() != "ans" || FieldTestLog.Current != null)
+				throw new Exception("Private logs lost text, replacement, identity or partial status");
+			var payload = rows[2].GetRawText();
+			if (payload.Contains("HIDDEN_THOUGHT") || !payload.Contains("inference_input") || !payload.Contains("generation") ||
+				!payload.Contains("inference_output") || !payload.Contains("9. B") || !payload.Contains("TEST_REFERENCE") ||
+				!File.ReadAllBytes(Directory.GetFiles(folder, "*-fieldtest003.png", SearchOption.AllDirectories).Single()).SequenceEqual(image))
+				throw new Exception("Private screenshot or inference diagnostics incorrect");
+			Console.WriteLine("Field test logging passed: opt-in, rerun, text, image, raw/normalized output, partial and privacy.");
+		}
+		finally { AppLog.Request.Value = previous; root.Delete(true); }
+	}
+
+	private sealed class TestStream : IStreamingAnswerProvider
+	{
+		public Task PrepareAsync(CancellationToken token) => Task.CompletedTask;
+		public Task<string> AnswerAsync(Question question, CancellationToken token) => throw new NotSupportedException();
+		public IAsyncEnumerable<AnswerChunk> StreamAsync(Question question, CancellationToken token) =>
+			AnswerStream.Run(async (emit, ct) =>
+			{
+				using var client = new HttpClient(new Replies(("stop", "9. B")) { Reasoning = "HIDDEN_THOUGHT" });
+				await LocalInference.RunAsync(client, new Uri("http://127.0.0.1/"), AppSettings.SmallModel,
+					4096, question, "TEST_REFERENCE", emit, ct);
+			}, token);
+		public void Dispose() { }
+	}
+
 	private static async Task<string> Ask(Replies handler, Question question, string reference = "", string model = "model")
 	{
 		using var client = new HttpClient(handler);

@@ -94,7 +94,7 @@ internal static class Program
 		}
 		if (!ownsInstanceMutex)
 		{
-			return 0;
+			return args is ["--field-replay" or "--field-benchmark", ..] ? 4 : 0;
 		}
 
 		try
@@ -105,6 +105,8 @@ internal static class Program
 				Environment.SetEnvironmentVariable("TEMP", fullName);
 				Environment.SetEnvironmentVariable("TMP", fullName);
 			}
+			if (args is ["--field-replay" or "--field-benchmark", ..])
+				return FieldReplay.RunAsync(args, AppLog.LaunchDirectory, AppLog.RuntimeDirectory).GetAwaiter().GetResult();
 			AppSettings settings = AppSettings.Load();
 			var pendingProcess = ParsePendingProcess(args);
 			var (restartRequested, restartPending) = RunTray(settings, disableAutoUpdate, disableAutoModelDownload, pendingProcess);

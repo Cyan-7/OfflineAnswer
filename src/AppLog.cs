@@ -92,9 +92,11 @@ internal static partial class AppLog
 		return text;
 	}
 
-	private static readonly string Session = Guid.NewGuid().ToString("N")[..12];
+	internal static readonly string Session = Guid.NewGuid().ToString("N")[..12];
 	private static long sequence;
 	internal static readonly AsyncLocal<string?> Request = new();
+	// Headless local comparisons must not mix benchmark traffic into user telemetry.
+	internal static bool OfflineEvaluation { get; set; }
 	private static readonly JsonSerializerOptions Json = new()
 	{
 		PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
@@ -110,12 +112,19 @@ internal static partial class AppLog
 
 	// Only pass explicitly selected diagnostic fields. Never serialize exception
 	// messages, user content, settings, engine output or complete request objects.
-	internal static void Event(string name, object? data = null) => At(PathOnUsb, name, data, durable: false);
+	internal static void Event(string name, object? data = null)
+	{
+		At(PathOnUsb, name, data, durable: false);
+		// One-way copy of measurements into the local test record. No content flows back.
+		if (name is "generation" or "image_ocr" or "request_end" or "tuning")
+			FieldTestLog.Current?.Add(name, data);
+	}
 
 	internal static void DurableEvent(string name, object? data = null) => At(PathOnUsb, name, data, durable: true);
 
 	internal static void At(string path, string name, object? data = null, bool durable = false)
 	{
+		if (OfflineEvaluation) return;
 		try
 		{
 			string? requestId = Request.Value;

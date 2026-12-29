@@ -11,8 +11,8 @@ internal static class LibraryQuestions
         internal string[] Contents { get; } = Options.Select(Canonical).Order(StringComparer.Ordinal).ToArray();
     }
 
-    private static readonly Regex Number = new(
-        @"^(?:#{1,3}[ \t]+)?(?<id>[0-9](?:[ \t]*[0-9]){0,3})[ \t]*[.．、)）](?![0-9])[ \t]*|^(?:#{1,3}[ \t]+)?[（(](?<id>[0-9]{1,4})[）)][ \t]*",
+    internal static readonly Regex Number = new(
+        @"^(?:#{1,3}[ \t]+)?(?:(?<id>[0-9](?:[ \t]*[0-9]){0,3})[ \t]*(?:[.．](?![0-9])|[、)）])|[（(](?<id>[0-9]{1,4})[）)]|第[ \t]*(?<id>[0-9]{1,4})[ \t]*题(?:[ \t]*[:：、.]|(?=[ \t]|$))|【(?<id>[0-9]{1,4})】)[ \t]*",
         RegexOptions.Compiled);
     private static readonly Regex Heading = new(@"^#{1,3}\s+", RegexOptions.Compiled);
     private static readonly Regex Option = new(
@@ -25,6 +25,7 @@ internal static class LibraryQuestions
     private static readonly Regex Explanation = new(@"^(?:>\s*)?(?:\*\*)?(?:解析|解答|详解)(?:\*\*)?\s*[:：]", RegexOptions.Compiled);
     private static readonly Regex MultiSpace = new(@"\s+", RegexOptions.Compiled);
     private static readonly Regex ChineseSpace = new(@"(?<=[一-鿿，。？！、,?:;]) | (?=[一-鿿，。？！、,?:;])", RegexOptions.Compiled);
+    private static readonly Regex UnitSpace = new(@"(?<=[0-9]) (?=(?:MSS|RTT)(?![A-Za-z0-9_]))", RegexOptions.Compiled);
 
     // Preserve case, decimal points, exponents, signs, blank position and number order.
     // FormKC would collapse e.g. 2² into 22. Only fold full-width ASCII punctuation.
@@ -66,7 +67,7 @@ internal static class LibraryQuestions
         }
     }
 
-    internal static string[] SplitQuery(string query)
+    internal static string[] SplitQuery(string query, bool separateStatements = false)
     {
         var lines = query.ReplaceLineEndings("\n").Trim().Split('\n');
         var starts = new List<int>();
@@ -78,7 +79,7 @@ internal static class LibraryQuestions
             if (!ids.Add(MultiSpace.Replace(match.Groups["id"].Value, ""))) return [];
             starts.Add(i);
         }
-        if (starts.Count <= 1 || !LooksLikeQuiz(query)) return [query];
+        if (starts.Count <= 1 || (!separateStatements && !LooksLikeQuiz(query))) return [query];
         if (starts[0] != 0 || starts.Count > 12) return [];
         starts.Add(lines.Length);
         return starts.SkipLast(1).Select((start, i) =>
@@ -141,7 +142,14 @@ internal static class LibraryQuestions
         if (options.Count == 0)
         {
             if ((document && written == null) || LooksLikeQuiz(raw)) return null;
-            string name = Canonical(raw);
+            // Markdown hard breaks in copied prose. Keep literal backslashes in
+            // paths, code, standalone equations and ordinary single line breaks.
+            if (stem.Count >= 3 && (raw.Contains('？') || raw.Contains('?')) &&
+                !raw.Contains('\u0060') && !raw.Contains("://") && !raw.Contains(":\\") &&
+                raw.Count(c => c == '\\') == stem.Count - 1 &&
+                stem.SkipLast(1).All(line => line.EndsWith('\\')))
+                raw = raw.Replace("\\\n", "\n");
+            string name = UnitSpace.Replace(Canonical(raw), "");
             return name.Length < (document ? 8 : 1) ? null : new(name, [], written, teacherAnswer);
         }
         if (options.Count < 2 || options.Any(string.IsNullOrWhiteSpace)) return null;
@@ -180,6 +188,24 @@ internal static class LibraryQuestions
         string full = prefix + answer;
         if (LocalModel.EstimateTokens(full) <= budget) return full;
         if (question.Options.Length > 0) return "";
+        // A long final explanation can hide the very step the question asks for.
+        // Keep the complete derivation through the last assignment only when
+        // the explanation explicitly confirms the same result at the end.
+        int lastLine = answer.LastIndexOf('\n');
+        if (lastLine >= 0 && !answer.Contains('|') && !answer.Contains('\u0060'))
+        {
+            string line = answer[(lastLine + 1)..];
+            var step = Regex.Match(line, @"^[^（(]{1,120}?[=＝]\s*(?<value>[+-]?\d+(?:\.\d+)?)\s*(?=[（(])");
+            if (step.Success)
+            {
+                var conclusion = Regex.Match(line, @"(?:最终)?答案(?:为|是|[：:])\s*(?<value>[+-]?\d+(?:\.\d+)?)[。.]?$");
+                if (conclusion.Success && step.Groups["value"].Value == conclusion.Groups["value"].Value)
+                {
+                    string compact = prefix + answer[..(lastLine + 1)] + step.Value.TrimEnd();
+                    if (LocalModel.EstimateTokens(compact) <= budget) return compact;
+                }
+            }
+        }
         // Never cut off a fact, a list heading, an equation or a table mid-way.
         var points = answer.Split('\n').Where(line => line.EndsWith('。') || line.EndsWith('；'))
             .Where(line => !line.Contains('|') && !line.Contains('\u0060')).ToArray();
