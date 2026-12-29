@@ -6,11 +6,12 @@ using System.Text.Json.Serialization;
 
 namespace OfflineAnswer;
 
-// Private, per-build opt-in. Never use AppLog.At or a name in the upload rotation.
+// Local-only detailed records. Never use AppLog.At or a name in the upload rotation.
 internal sealed class FieldTestLog : IDisposable
 {
 	internal const string Folder = "OfflineAnswer-FieldTest";
-	internal const string Marker = "enable.txt";
+	internal const string DisableMarker = "disable-private.txt";
+	internal static string PrivateDirectory(string launch) => Path.Combine(AppLog.LogRoot(launch), "private");
 	internal static readonly string Build = typeof(FieldTestLog).Module.ModuleVersionId.ToString("N");
 	private static readonly JsonSerializerOptions Json = new()
 	{
@@ -40,10 +41,8 @@ internal sealed class FieldTestLog : IDisposable
 		if (string.IsNullOrEmpty(launchRoot)) return null;
 		try
 		{
-			string root = Path.Combine(launchRoot, Folder);
-			var marker = new FileInfo(Path.Combine(root, Marker));
-			return marker.Exists && marker.Length <= 128 && File.ReadAllText(marker.FullName).Trim() == Build
-				? new FieldTestLog(root) : null;
+			if (File.Exists(Path.Combine(AppLog.LogRoot(launchRoot), DisableMarker))) return null;
+			return new FieldTestLog(PrivateDirectory(launchRoot));
 		}
 		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
 		{

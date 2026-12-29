@@ -1,5 +1,5 @@
 #requires -Version 7.0
-param([string[]] $Path = @((Join-Path $PSScriptRoot '../OfflineAnswer.log')))
+param([string[]] $Path = @((Join-Path $PSScriptRoot '../.offlineanswer/logs/diagnostics/OfflineAnswer.log')))
 $ErrorActionPreference = 'Stop'
 $requests = @{}
 $events = @{}

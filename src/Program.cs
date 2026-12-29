@@ -121,6 +121,7 @@ internal static class Program
 			}
 			if (args is ["--field-replay" or "--field-benchmark", ..])
 				return FieldReplay.RunAsync(args, AppLog.LaunchDirectory, AppLog.RuntimeDirectory).GetAwaiter().GetResult();
+			AppLog.MigrateLogs(AppLog.LaunchDirectory);
 			AppSettings settings = AppSettings.Load();
 			var pendingProcess = ParsePendingProcess(args);
 			var (restartRequested, restartPending) = RunTray(settings, disableAutoUpdate, disableAutoModelDownload, pendingProcess, activate);

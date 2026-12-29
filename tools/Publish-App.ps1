@@ -17,8 +17,8 @@ $stageRoot = Join-Path ([IO.Path]::GetTempPath()) ("OfflineAnswer-Stage-" + [gui
 $stageRuntime = Join-Path $stageRoot '.offlineanswer'
 $stageLauncher = Join-Path $stageRoot 'OfflineAnswer.exe'
 $rollbackRoot = Join-Path $stageRoot 'previous'
-$keepDirs = @('engine-13045', 'model', 'knowledge', 'library', 'library-cache', 'licenses', 'temp')
-$keepFiles = @('使用说明.md', 'update-state.json', 'update-mirrors.json', 'runtime-profile.json')
+$keepDirs = @('engine-13045', 'model', 'knowledge', 'library', 'library-cache', 'logs', 'licenses', 'temp')
+$keepFiles = @('使用说明.md', 'update-state.json', 'update-mirrors.json', 'runtime-profile.json', 'log-upload.json', 'log-upload-state.json')
 $restoreFailed = $false
 
 try {

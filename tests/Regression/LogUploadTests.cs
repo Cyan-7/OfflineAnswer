@@ -37,7 +37,19 @@ internal static class LogUploadTests
 		{
 			string runtimeDir = Path.Combine(temp.FullName, ".offlineanswer");
 			Directory.CreateDirectory(runtimeDir);
-			string logPath = Path.Combine(temp.FullName, "OfflineAnswer.log");
+			string logPath = AppLog.DiagnosticPath(temp.FullName);
+			string original = Path.Combine(temp.FullName, "OfflineAnswer.log");
+			File.WriteAllText(original, "");
+			File.WriteAllText(original + ".1", "archive");
+			File.WriteAllText(original + ".legacy-abc", "legacy");
+			var previousDay = temp.CreateSubdirectory(FieldTestLog.Folder).CreateSubdirectory("2026-12-28");
+			File.WriteAllText(Path.Combine(previousDay.FullName, "answers.jsonl"), "PRIVATE_CANARY");
+			AppLog.MigrateLogs(temp.FullName);
+			AppLog.MigrateLogs(temp.FullName);
+			Check(!File.Exists(original) && File.Exists(logPath) && File.ReadAllText(logPath + ".1") == "archive" &&
+				File.ReadAllText(logPath + ".legacy-abc") == "legacy" &&
+				File.Exists(Path.Combine(FieldTestLog.PrivateDirectory(temp.FullName), "2026-12-28", "answers.jsonl")),
+				"Log migration lost data");
 
 			// Default config is enabled and points at https://logs.cyanhost.me/v1/logs; explicit disabled config returns null.
 			var defaultCfg = LogUploadConfig.Resolve(runtimeDir);
@@ -68,7 +80,7 @@ internal static class LogUploadTests
 
 			var cfg = new LogUploadConfig(true, "https://telemetry.example.com/v1/logs", "test-secret", false);
 			using var svc = new LogUploadService(runtimeDir, temp.FullName, cfg, handler);
-			var privateDir = temp.CreateSubdirectory(FieldTestLog.Folder).CreateSubdirectory("2026-12-29");
+			var privateDir = Directory.CreateDirectory(FieldTestLog.PrivateDirectory(temp.FullName)).CreateSubdirectory("2026-12-29");
 			File.WriteAllText(Path.Combine(privateDir.FullName, "answers.jsonl"),
 				"{\"schema\":1,\"kind\":\"private\",\"question\":\"PRIVATE_CANARY\"}\n");
 			Check(!svc.HasPendingLogs() && await svc.FlushOnceAsync(default) == 0 && received.Count == 0,

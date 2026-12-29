@@ -141,7 +141,7 @@ try {
     if ($forbidden.Count -gt 0) {
         throw "Forbidden files detected in staged package: $($forbidden.FullName -join ', ')"
     }
-    foreach ($badDir in @('temp', 'library-cache')) {
+    foreach ($badDir in @('temp', 'library-cache', 'logs')) {
         if (Test-Path -LiteralPath (Join-Path $stageRuntime $badDir)) {
             throw "Unexpected runtime cache directory in staged package: $badDir"
         }

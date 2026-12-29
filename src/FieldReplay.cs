@@ -85,7 +85,7 @@ internal static class FieldReplay
     internal static async Task<int> RunAsync(string[] args, string launch, string runtime)
     {
         using (var check = FieldTestLog.Begin(launch)) if (check == null) return 3;
-        string output = Path.Combine(launch, FieldTestLog.Folder, "results",
+        string output = Path.Combine(FieldTestLog.PrivateDirectory(launch), "results",
             $"{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid().ToString("N")[..6]}");
         Directory.CreateDirectory(output);
         AppLog.OfflineEvaluation = true;

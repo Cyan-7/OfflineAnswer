@@ -142,7 +142,7 @@ internal sealed class LogUploadService : IDisposable
 		TimeSpan? requestTimeout = null)
 	{
 		this.runtimeDir = runtimeDir;
-		logPath = Path.Combine(launchDir, "OfflineAnswer.log");
+		logPath = AppLog.DiagnosticPath(launchDir);
 		statePath = Path.Combine(runtimeDir, StateFileName);
 		this.config = config;
 		this.startupDelay = startupDelay ?? TimeSpan.FromSeconds(15);

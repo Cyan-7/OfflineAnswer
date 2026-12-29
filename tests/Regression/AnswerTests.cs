@@ -452,15 +452,8 @@ internal static class AnswerTests
 			string text = "原题\n" + new string('甲', 1500);
 			using var f = new Fixture { Input = new(new(text), 0, 1), Response = "**测试结果**" };
 			var flow = new AnswerWorkflow(f, f, f, () => 1) { FieldTestRoot = root.FullName };
-			var folder = Path.Combine(root.FullName, FieldTestLog.Folder);
-			string marker = Path.Combine(folder, FieldTestLog.Marker);
-			await flow.RunAsync(binding, _ => { }, default);
-			if (Directory.Exists(folder)) throw new Exception("Recorder enabled by default");
-			Directory.CreateDirectory(folder);
-			File.WriteAllText(marker, Guid.NewGuid().ToString("N"));
-			await flow.RunAsync(binding, _ => { }, default);
-			if (Directory.GetDirectories(folder).Length != 0) throw new Exception("Old opt-in survived update");
-			File.WriteAllText(marker, FieldTestLog.Build);
+			string folder = FieldTestLog.PrivateDirectory(root.FullName);
+			string marker = Path.Combine(AppLog.LogRoot(root.FullName), FieldTestLog.DisableMarker);
 			AppLog.Request.Value = "fieldtest001";
 			await flow.RunAsync(binding, _ => { }, default);
 			AppLog.Request.Value = "fieldtest002";
@@ -474,7 +467,7 @@ internal static class AnswerTests
 			var partial = new AnswerWorkflow(f, new StreamFixture(GenerationEndReason.Stalled), f)
 				{ FieldTestRoot = root.FullName };
 			await partial.RunAsync(binding, _ => { }, default);
-			File.Delete(marker);
+			File.WriteAllText(marker, "");
 			await flow.RunAsync(binding, _ => { }, default);
 			var logs = Directory.GetFiles(folder, "answers.jsonl", SearchOption.AllDirectories);
 			var rows = logs.SelectMany(File.ReadAllLines).Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToArray();
@@ -490,7 +483,7 @@ internal static class AnswerTests
 				!payload.Contains("inference_output") || !payload.Contains("9. B") || !payload.Contains("TEST_REFERENCE") ||
 				!File.ReadAllBytes(Directory.GetFiles(folder, "*-fieldtest003.png", SearchOption.AllDirectories).Single()).SequenceEqual(image))
 				throw new Exception("Private screenshot or inference diagnostics incorrect");
-			Console.WriteLine("Field test logging passed: opt-in, rerun, text, image, raw/normalized output, partial and privacy.");
+			Console.WriteLine("Field test logging passed: default-on, opt-out, rerun, text, image, raw/normalized output, partial and privacy.");
 		}
 		finally { AppLog.Request.Value = previous; root.Delete(true); }
 	}

@@ -67,7 +67,7 @@ function Assert-NoForbiddenFiles([string]$StageDir, [bool]$ForbidConfigAndLibrar
             throw 'Machine-specific runtime profiles must stay local.'
         }
         $forbidden += @(Get-ChildItem -LiteralPath $runtimeDir -Filter 'Microsoft.UI.Xaml*' -ErrorAction SilentlyContinue | Where-Object { $_ })
-        foreach ($badDir in @('model', 'temp', 'library-cache', 'library')) {
+        foreach ($badDir in @('model', 'temp', 'logs', 'library-cache', 'library')) {
             if (Test-Path -LiteralPath (Join-Path $runtimeDir $badDir)) {
                 throw "Unexpected runtime directory in staged package: .offlineanswer\$badDir"
             }
@@ -108,7 +108,7 @@ function Resolve-IsccPath {
 }
 
 $script:ExcludedRuntimeTopDirs = [System.Collections.Generic.HashSet[string]]::new(
-    [string[]]@('model', 'library', 'library-cache', 'temp', 'engine-13045', 'knowledge', 'licenses'),
+    [string[]]@('model', 'library', 'logs', 'library-cache', 'temp', 'engine-13045', 'knowledge', 'licenses'),
     [System.StringComparer]::OrdinalIgnoreCase)
 
 $script:ExcludedRuntimeTopFiles = [System.Collections.Generic.HashSet[string]]::new(

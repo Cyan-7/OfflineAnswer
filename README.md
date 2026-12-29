@@ -58,9 +58,10 @@
 
 ## 故障排查与自检
 
-- 遇到性能问题时，在问题出现后分享程序根目录的 `OfflineAnswer.log` 即可。日志仅保存在本地，约 2 MiB 自动滚动，保留两份归档。首次写入新格式时，旧版文本日志会单独保留为 `OfflineAnswer.log.legacy-*`，旧日志可能含有本机路径，请勿一并分享。
+- 脱敏诊断保存在 `.offlineanswer/logs/diagnostics/OfflineAnswer.log`，默认增量上报，约 4 MiB 滚动，保留三份归档。旧版根目录日志启动时移入该目录，legacy 文件可能含个人路径。
+- 详细答题记录默认开启，题目、回答、复制文本、参考资料和框选截图以明文按日期保存在 `.offlineanswer/logs/private/`，仅供本地回放。请勿分享整个日志目录。创建空文件 `.offlineanswer/logs/disable-private.txt` 即可从下一题起暂停详细记录，删除后恢复。历史记录可在退出后按日期清理。
 - 每行是一条 JSON 诊断记录，包含 UTC 时间、构建版本、随机会话和请求编号。记录处理器、显卡及驱动、内存余量、调度参数、输入长度、耗时、吞吐、重试和故障分类。不写入题目、截图、答案、思考正文、文件名、服务地址或密钥。
-- 开发者可用 PowerShell 7 执行 `./tools/Measure-Diagnostics.ps1 -Path ./OfflineAnswer.log`。按构建、模型、档位和是否截图汇总。耗时统计仅含成功请求，生成速度只采用有效样本。首段正文时间从本地请求开始计算，包含等待模型就绪和资料检索。失败率的分母包含取消请求，取消单独计数。
+- 开发者可用 PowerShell 7 执行 `./tools/Measure-Diagnostics.ps1 -Path ./.offlineanswer/logs/diagnostics/OfflineAnswer.log`。按构建、模型、档位和是否截图汇总。耗时统计仅含成功请求，生成速度只采用有效样本。首段正文时间从本地请求开始计算，包含等待模型就绪和资料检索。失败率的分母包含取消请求，取消单独计数。
 - 在程序目录执行以下命令可运行自检：
   ```powershell
   .\OfflineAnswer.exe --self-test-fast   # 无模型快速自检（不与运行中实例冲突）

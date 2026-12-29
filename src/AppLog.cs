@@ -15,7 +15,46 @@ internal static partial class AppLog
 
 	internal static readonly string LaunchDirectory = ResolveDirectory();
 	internal static readonly string RuntimeDirectory = ResolveRuntimeDirectory();
-	private static readonly string PathOnUsb = Path.Combine(LaunchDirectory, "OfflineAnswer.log");
+	internal static string LogRoot(string launch) => Path.Combine(launch, ".offlineanswer", "logs");
+	internal static string DiagnosticPath(string launch) => Path.Combine(LogRoot(launch), "diagnostics", "OfflineAnswer.log");
+	private static readonly string PathOnUsb = DiagnosticPath(LaunchDirectory);
+
+	internal static void MigrateLogs(string launch)
+	{
+		try
+		{
+			string diagnostics = Path.GetDirectoryName(DiagnosticPath(launch))!;
+			Directory.CreateDirectory(diagnostics);
+			foreach (string source in Directory.EnumerateFiles(launch, "OfflineAnswer.log*"))
+			{
+				string name = Path.GetFileName(source);
+				if (!Regex.IsMatch(name, @"^OfflineAnswer\.log(?:\.[1-3]|\.legacy-[a-f0-9]+)?$", RegexOptions.IgnoreCase))
+					continue;
+				string target = Path.Combine(diagnostics, name);
+				if (File.Exists(target)) target += ".previous-" + Guid.NewGuid().ToString("N");
+				File.Move(source, target);
+			}
+
+			// Keep test tooling and strategy files in place. Move each recording as a unit with its PNGs.
+			string old = Path.Combine(launch, FieldTestLog.Folder);
+			if (!Directory.Exists(old)) return;
+			foreach (string source in Directory.EnumerateDirectories(old))
+			{
+				string name = Path.GetFileName(source);
+				if (name != "results" && !(Regex.IsMatch(name, @"^\d{4}-\d{2}-\d{2}$") &&
+					File.Exists(Path.Combine(source, "answers.jsonl")))) continue;
+				string root = FieldTestLog.PrivateDirectory(launch);
+				Directory.CreateDirectory(root);
+				string target = Path.Combine(root, name);
+				if (Directory.Exists(target)) target += "-previous-" + Guid.NewGuid().ToString("N");
+				Directory.Move(source, target);
+			}
+		}
+		catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+		{
+			Failure("log_migration_failed", error);
+		}
+	}
 	private static readonly object WriteLock = new();
 	private static string? checkedPath;
 	private static readonly string UserProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -139,6 +178,7 @@ internal static partial class AppLog
 				}, Json);
 				if (checkedPath != path)
 				{
+					Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
 					// Legacy free-form logs can contain filenames and paths. Keep
 					// them locally but never mix them into a new shareable file.
 					if (File.Exists(path))

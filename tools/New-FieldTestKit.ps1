@@ -21,12 +21,10 @@ $ids = @($log | Where-Object { $_.kind -eq 'session_start' -and $_.session -in $
 if ($ids.Count -ne 1) { throw 'Expected one supported i7-10700 / P400 test machine in the supplied log.' }
 $fingerprint = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($ids[0]))).Substring(0,32)
 $field = New-Item -ItemType Directory -Path (Join-Path $root 'OfflineAnswer-FieldTest') -Force
-$enable = Join-Path $field.FullName 'enable.txt'
 $strategy = Join-Path $field.FullName 'strategy.json'
 if (Test-Path -LiteralPath $strategy) {
     Copy-Item -LiteralPath $strategy -Destination (Join-Path $field.FullName ("previous-" + [guid]::NewGuid().ToString('N') + '.json'))
 }
-Set-Content -LiteralPath $enable -Value $build -Encoding ascii
 $active = [ordered]@{ParsePaper=$true;DynamicBudget=$true;SpecialtyPrompts=$true;QualityCheck=$true;
     ShadowLookup=$true;DevicePreference=$true;TargetHostHash=$fingerprint;FixedBudget=$null}
 $active | ConvertTo-Json | Set-Content -LiteralPath $strategy -Encoding utf8NoBOM
@@ -70,15 +68,15 @@ Write-TestCommand '启用优化策略.cmd' 'copy /Y "%~dp0optimized.json" "%~dp0
 
 判断题建议连同题型及符号说明一起选。多题尽量保留题号。含共用材料、公式或图形时保留完整条件。未附判断题说明的普通陈述句不强制当判断题。题库候选只记录比对，已有明确标记的文字教师答案仍按原规则直返。
 
-保存本目录下的日期文件夹（answers.jsonl 及框选 PNG）和程序根目录的 OfflineAnswer.log。题答、截图、参考资料是本地明文，不进常规遥测。仅测试本人有权记录的内容。移走 enable.txt 后下一次答题停止采集，历史文件请手动保管或清理。在线模型仍会按原设置向所选服务发送请求。换构建后原开关失效。
+详细记录默认开启。程序目录下 .offlineanswer/logs/private 按日期保存 answers.jsonl 和框选 PNG，题答及参考资料为本地明文。创建 .offlineanswer/logs/disable-private.txt 后停止记录，移除后恢复。仅 diagnostics/OfflineAnswer.log 用于脱敏遥测。
 
 有异常可退出程序，双击“恢复基准策略.cmd”再启动。需要恢复优化时用“启用优化策略.cmd”。这两个操作只切换策略，不还原旧版程序和已有题库修复。strategy.json 可以分别开关解析、提示词、预算、复核、影子匹配和选卡。FixedBudget 为 null 时自动调节，0 到 1024 为文字预算上限，截图保持不额外思考。
 
-以下是可选测试，正常答题不需要运行。先退出主程序，保留 enable.txt。
+以下是可选测试，正常答题不需要运行。先退出主程序。
 • 将一天的 answers.jsonl 拖到“回放实测.cmd”，默认对去重后的前 200 题做两模型、新策略与旧预算对照。耗时可能很长，建议回开发机执行。图片必须与原日志放在一起。按当前机器的个人题库重新检索。图像按原图回放，文字用原文。
 • 可在 answers.jsonl 同目录添加 labels.jsonl，每行一条，格式为 {"question_id":"日志中的编号","expected":"B"}。只按标准答案逐字比对。无标准答案不计入分母，主观题请人工评分。题库与模型一致不能证明正确。
-• 快速测速比较自动设备和 CPU 8 线程。完整测速另测线程、上下文、批处理线程、受限的 4 层独显卸载，耗时更长。两者均不改配置，不自动套用成绩。结果在 results 子目录，summary.jsonl 为汇总，samples.jsonl 为逐题明细。完整测速有不支持的硬件时查看错误条目。
-• 测试期间在本目录新建名为 STOP 的空文件会在当前题结束后停止，下一次运行前移走。返回码 0 成功，1 失败，2 参数有误，3 缺少匹配开关，4 主程序仍在运行，5 已停止，6 部分题目失败。
+• 快速测速比较自动设备和 CPU 8 线程。完整测速另测线程、上下文、批处理线程、受限的 4 层独显卸载，耗时更长。两者均不改配置，不自动套用成绩。结果在 .offlineanswer/logs/private/results，summary.jsonl 为汇总，samples.jsonl 为逐题明细。完整测速有不支持的硬件时查看错误条目。
+• 测试期间在本目录新建名为 STOP 的空文件会在当前题结束后停止，下一次运行前移走。返回码 0 成功，1 失败，2 参数有误，3 本地记录已关闭，4 主程序仍在运行，5 已停止，6 部分题目失败。
 • 命令行可用 OfflineAnswer.exe --field-replay "日志绝对路径" both dynamic,field-base,0,64,128,closed 20。模型可选 2B、4B 或 both。field-base 使用上午的 4B 384 和 2B 512 固定预算作为对照，baseline 使用原自适应策略，closed 关闭资料，数值为指定预算。末尾数字为题目数上限。
 '@ | Set-Content -LiteralPath (Join-Path $field.FullName '实测说明.txt') -Encoding utf8BOM
 
@@ -98,7 +96,7 @@ try {
                 ($sub -ne 'knowledge' -or $_.Name -in 'algorithms.json','course-answers.json','network-textbook.json') } |
             ForEach-Object { ".offlineanswer/$sub/" + $_.Name }
     }
-    $files += 'enable.txt','strategy.json','optimized.json','baseline.json','回放实测.cmd','快速测速.cmd',
+    $files += 'strategy.json','optimized.json','baseline.json','回放实测.cmd','快速测速.cmd',
         '完整测速.cmd','恢复基准策略.cmd','启用优化策略.cmd','实测说明.txt' | ForEach-Object { "OfflineAnswer-FieldTest/$_" }
     foreach ($rel in $files) {
         [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,(Join-Path $root $rel),$rel,[IO.Compression.CompressionLevel]::Fastest)

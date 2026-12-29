@@ -19,6 +19,7 @@ internal static partial class UpdateApplier
 		"model",
 		"library",
 		"library-cache",
+		"logs",
 		"temp",
 		UpdateStateStore.FileName,
 		RuntimeProfileStore.FileName,
@@ -128,7 +129,7 @@ internal static partial class UpdateApplier
 		string resolvedTarget = Path.GetFullPath(targetDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 		string resolvedStage = Path.GetFullPath(stageDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 		string runtimeDir = Path.Combine(resolvedTarget, ".offlineanswer");
-		string logPath = Path.Combine(resolvedTarget, "OfflineAnswer.log");
+		string logPath = AppLog.DiagnosticPath(resolvedTarget);
 
 		using var activate = new EventWaitHandle(false, EventResetMode.AutoReset, Program.ActivateName);
 		using var updating = new EventWaitHandle(true, EventResetMode.ManualReset, Program.UpdatingName, out bool first);
@@ -628,7 +629,7 @@ internal static partial class UpdateApplier
 		}
 		catch (Exception error)
 		{
-			AppLog.At(Path.Combine(runtimeDir, "..", "OfflineAnswer.log"), "update_start_failed",
+			AppLog.At(AppLog.DiagnosticPath(Path.GetDirectoryName(runtimeDir)!), "update_start_failed",
 				new { noUpdate, error.HResult, win32 = (error as System.ComponentModel.Win32Exception)?.NativeErrorCode });
 			return null;
 		}

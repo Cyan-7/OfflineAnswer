@@ -301,6 +301,7 @@ internal static class UpdatePackageVerifier
 		"model",
 		"library",
 		"library-cache",
+		"logs",
 		"temp",
 		"engine-13045",
 		"knowledge",
@@ -350,6 +351,7 @@ internal static class UpdatePackageVerifier
 		".offlineanswer/model/",
 		".offlineanswer/library/",
 		".offlineanswer/library-cache/",
+		".offlineanswer/logs/",
 		".offlineanswer/temp/"
 	];
 
