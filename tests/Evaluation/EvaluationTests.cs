@@ -31,6 +31,12 @@ internal static class EvaluationTests
 
 	internal static async Task Run(bool report)
 	{
+		// Only --evaluate owns these receipts. Default regression may be proving another task.
+		string? receipts = report ? Environment.GetEnvironmentVariable("KIT_RESULTS") : null;
+		void Passed(string id)
+		{
+			if (!string.IsNullOrEmpty(receipts)) File.AppendAllText(receipts, $"eval.{id} pass\n");
+		}
 		CheckReceipts();
 		var harness = new EvalHarness();
 		harness.RegisterModel("registered-new", "synthetic-model");
@@ -62,6 +68,9 @@ internal static class EvaluationTests
 		Check(multi.Attempts.Select(a => a.GetProperty("item_id").GetInt32()).SequenceEqual(new[] { 1, 2 }), "Item identity");
 		var rows = await harness.Run("registered-new", "new-index", samples);
 		Check(rows.Count == samples.Length * 4 && rows.DistinctBy(x => x.End.GetProperty("request_id").GetString()).Count() == rows.Count, "Request identity");
+		Check(rows.All(r => r.Model == "registered-new" && r.Retriever == "new-index") &&
+			rows.Select(r => r.Layer).Distinct().Count() == 4, "Registry routing");
+		Passed("registration");
 		foreach (var row in rows)
 		{
 			string id = row.End.GetProperty("request_id").GetString()!;
@@ -78,6 +87,7 @@ internal static class EvaluationTests
 			if (row.Layer != Layer.EndToEnd)
 				Check(row.Delivery.GetProperty("status").GetString() == "not_attempted", "Unexpected delivery");
 		}
+		Passed("isolation");
 		foreach (var group in rows.GroupBy(r => r.Layer))
 		{
 			EvaluationRow Row(string id) => group.Single(r => r.CaseId == id);
@@ -98,9 +108,12 @@ internal static class EvaluationTests
 			var summary = EvaluationMetrics.Summarize(group);
 			Check(summary.Requests == 11 && summary.Cancelled == 1 && summary.Successes == 7 &&
 				summary.Timeouts == 1 && summary.MissingReference == 1 && summary.Correct == 5, "Denominators");
-			if (report) Console.WriteLine(JsonSerializer.Serialize(new { source = "scripted", group.Key, summary, rows = group }, AppLog.Json));
+			if (report && string.IsNullOrEmpty(receipts))
+				Console.WriteLine(JsonSerializer.Serialize(new { source = "scripted", group.Key, summary, rows = group }, AppLog.Json));
 		}
+		Passed("accounting");
 		Check(EvaluationMetrics.Summarize([]).EffectiveAccuracy == null, "Empty sample");
+		Passed("denominator");
 	}
 }
 
