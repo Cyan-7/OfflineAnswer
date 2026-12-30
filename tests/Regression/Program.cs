@@ -165,6 +165,12 @@ if (args is ["--evaluate"])
 	await EvaluationTests.Run(report: true);
 	return;
 }
+if (args is ["--single-text-live", var assets])
+{
+    await SingleTextTests.RunAsync(Path.GetFullPath(assets));
+    return;
+}
+await SingleTextTests.RunAsync();
 await EvaluationTests.Run(report: false);
 
 // 1. Menu placement across monitors & DPI scales.
