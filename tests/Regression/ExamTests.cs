@@ -61,10 +61,17 @@ internal static class ExamTests
                 model.FindReference(q, 4096, req);
                 return req;
             }
+            // ADR-011 1A: raw shuffled choices are refused cleanly; same-order choices match without Shadow.
             var swapped = Query(MC + "4. " + Choice.Replace("B. 传输层", "B. 网络层").Replace("C. 网络层", "C. 传输层"));
-            Check(swapped.Shadow == "C" && Query(multi).Shadow == "9. ×\n10. √", "shadow remapping");
+            Check(swapped.Match == "none" && swapped.Shadow == null, "raw shuffled choice must be refused under 1A");
+            Check(Query(multi).Shadow == "9. ×\n10. √", "judgment shadow preserved");
             Check(Query(Choice.Replace("属于", "不属于")).Shadow == null, "negation must not shadow");
-            Check(swapped.Budget(AppSettings.DefaultModel, 8192, false, 384, 6.27) == 32, "exact budget");
+            var sameChoice = Query(MC + "4. " + Choice);
+            // ADR-011 3A: exact retrieval match NEVER lowers reasoning budget (keeps unassisted 4B=64 / 2B=384).
+            Check(sameChoice.Match == "exact" && sameChoice.Shadow == null &&
+                sameChoice.Budget(AppSettings.DefaultModel, 8192, false, 384, 6.27) == 64 &&
+                sameChoice.Budget(AppSettings.SmallModel, 4096, false, 512, 11.91) == 384,
+                "same-order match keeps normal unassisted budget");
             var plain = Query(MC + Choice.Replace("TCP", "UDP"));
             Check(plain.Budget(AppSettings.DefaultModel, 8192, false, 384, 6.27) == 64 &&
                 plain.Budget(AppSettings.SmallModel, 4096, false, 512, 11.91) == 384 &&

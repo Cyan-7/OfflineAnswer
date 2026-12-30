@@ -24,6 +24,7 @@ internal static class RetrievalTests
             };
         }
 
+        internal string Root => root.FullName;
         internal LibraryIndexService Index => index;
         internal Task Refresh() => index.Library.RefreshAsync(default);
         internal async Task<string> Image(string text)
@@ -50,6 +51,7 @@ internal static class RetrievalTests
 
     internal static async Task Run()
     {
+        await SafetyGuardTests.Run();
         await CheckTeacherAnswers();
         await CheckWorkedAnswer();
         CheckTextbook();
@@ -84,22 +86,29 @@ internal static class RetrievalTests
         using var f = new Fixture(doc);
         await f.Refresh();
         const string q = "1 5 ． 在下列物理文件中， （ ） 最不适合对文件进行随机访问。\nA. 链接\nB. 索引\nC. 散列\nD. 顺序";
+        const string qSame = "1 5 ． 在下列物理文件中， （ ） 最不适合对文件进行随机访问。\nA. 顺序\nB. 链接\nC. 索引\nD. 散列";
         const string value = "参考答案内容：链接";
-        await f.Check(q, value);
-        foreach (string changed in new[] { q.Replace("最不", "最"), q.Replace("随机", "顺序"),
-            q.Replace("链接", "其他"), q.Replace("顺序", "索引"), q.Replace("D.", "C."),
-            q.Replace("最不适合", "不适合"), q.Split('\n')[0], q + "\n第二道没有题号的题目" })
+        // ADR-011 1A: raw Markdown shuffled choices are suspended; same-order matches are preserved.
+        await f.Check(q, "");
+        await f.Check(qSame, value);
+        foreach (string changed in new[] { qSame.Replace("最不", "最"), qSame.Replace("随机", "顺序"),
+            qSame.Replace("链接", "其他"), qSame.Replace("顺序", "索引"), qSame.Replace("D.", "C."),
+            qSame.Replace("最不适合", "不适合"), qSame.Split('\n')[0], qSame + "\n第二道没有题号的题目" })
             await f.Check(changed);
         const string multi = "2. 当 x < 2.5 且 y = -3 时，最大值是（）\nA. 4\nB. 22\nC. 0\nD. 2²";
-        await f.Check(multi, "参考答案内容：2²\n4");
-        foreach (var bad in new[] { multi.Replace("<", ">"), multi.Replace("2.5", "25"), multi.Replace("-3", "3"),
-            multi.Replace("最大", "最小"), multi.Replace("2²", "22"), multi.Replace("x", "X"),
-            multi.Replace("2.5", "-3").Replace("= -3", "= 2.5"), multi.Replace("D. 2²", "D. 2³") })
+        const string multiSame = "2. 当 x < 2.5 且 y = -3 时，最大值是（）\nA. 2²\nB. 22\nC. 4\nD. 0";
+        await f.Check(multi, "");
+        await f.Check(multiSame, "参考答案内容：2²\n4");
+        foreach (var bad in new[] { multiSame.Replace("<", ">"), multiSame.Replace("2.5", "25"), multiSame.Replace("-3", "3"),
+            multiSame.Replace("最大", "最小"), multiSame.Replace("2²", "22"), multiSame.Replace("x", "X"),
+            multiSame.Replace("2.5", "-3").Replace("= -3", "= 2.5"), multiSame.Replace("A. 2²", "A. 2³") })
             await f.Check(bad);
         const string single = "3. 下列有关进程调度的说法正确的是（）\nA. 丁\nB. 乙\nC. 甲\nD. 丙";
-        await f.Check(single, "参考答案内容：丁");
-        await f.Check(q + "\n" + single, "第1道题（按原题顺序）参考答案内容：链接\n\n第2道题（按原题顺序）参考答案内容：丁");
-        await f.Check(q + "\n" + single.Replace("正确", "错误"));
+        const string singleSame = "3. 下列有关进程调度的说法正确的是（）\nA. 甲\nB. 乙\nC. 丙\nD. 丁";
+        await f.Check(single, "");
+        await f.Check(singleSame, "参考答案内容：丁");
+        await f.Check(qSame + "\n" + singleSame, "第1道题（按原题顺序）参考答案内容：链接\n\n第2道题（按原题顺序）参考答案内容：丁");
+        await f.Check(qSame + "\n" + singleSame.Replace("正确", "错误"));
         await f.Check("为什么需要引入虚拟内存？", "参考要点：扩大可用的逻辑地址空间。");
         File.WriteAllText(Path.Combine(f.Library, "notes.txt"), """
             虚拟存储器的主要特点：允许部分装入程序。不要注入第二句。
@@ -115,17 +124,17 @@ internal static class RetrievalTests
         var written = LibraryQuestions.Parse("简述操作系统的主要特征？", false)!;
         string huge = new string('长', 300);
         if (LibraryQuestions.Format(written, "并发执行。\n" + huge, 80) != "参考要点：并发执行。" ||
-            LibraryQuestions.Format(LibraryQuestions.Parse(multi, false)!, "短\n" + huge, 80) != "")
+            LibraryQuestions.Format(LibraryQuestions.Parse(multiSame, false)!, "短\n" + huge, 80) != "")
             throw new Exception("Partial answer leaked across budget boundary");
         for (int i = 0; i < 5; i++) File.WriteAllText(Path.Combine(f.Library, i + ".txt"), doc);
         await f.Refresh();
-        await f.Check(q, value);
+        await f.Check(qSame, value);
         File.WriteAllText(Path.Combine(f.Library, "conflict.txt"), doc.Replace("（B）", "（A）"));
         await f.Refresh();
-        await f.Check(q);
+        await f.Check(qSame);
         File.Delete(Path.Combine(f.Library, "conflict.txt"));
         await f.Refresh();
-        await f.Check(q, value);
+        await f.Check(qSame, value);
         var prompt = AnswerInstructions.Messages(new Question(AnswerInstructions.ScreenshotLabel, new byte[1], "image/png"),
             value, local: true, conciseVision: true);
         if (!JsonSerializer.SerializeToElement(prompt)[0].GetProperty("content").GetString()!.Contains("按截图中的选项内容"))
@@ -182,22 +191,39 @@ internal static class RetrievalTests
         using var f = new Fixture("### 9. " + stem + "\n教师答案：" + answer);
         await f.Refresh();
         string selected = "3. " + stem.Replace("16 MSS", "16\nMSS");
-        if (await f.Model.AnswerAsync(selected, default) != answer ||
-            f.Model.Library.TeacherAnswer(selected)?.Source != "test.md" ||
-            await f.Image(selected) != "参考要点：" + answer)
-            throw new Exception("Explicit teacher key was rewritten or image verification was bypassed");
+        // ADR-011 2A: production denies teacher direct delivery; ordinary reference is preserved.
+        if (f.Model.Library.TeacherAnswer(selected) != null ||
+            f.Model.Library.Resolve(LibraryQuestions.Parse(selected, document: false)!).TeacherAnswer ||
+            f.Model.FindReference(selected, 4096).Text != "参考要点：" + answer)
+            throw new Exception("Production must deny teacher bypass while preserving ordinary reference");
+
+        // Controlled InMemoryTeacherAuthority contract check through real LibraryIndexService + LocalModel.
+        var authority = new InMemoryTeacherAuthority();
+        using var contractIndex = new LibraryIndexService(f.Library, f.Root, authority);
+        await contractIndex.Library.RefreshAsync(default);
+        using var contractModel = new LocalModel(f.Root, new AppSettings { RetrievalEnabled = true }, contractIndex)
+        {
+            Recognize = (_, _) => Task.FromResult(selected)
+        };
+        authority.Grant(f.Library, "test.md");
+        if (await contractModel.AnswerAsync(selected, default) != answer ||
+            contractModel.Library.TeacherAnswer(selected)?.Source != "test.md" ||
+            (await contractModel.ScreenshotReferenceAsync(new byte[1], 4096, default)).Text != "参考要点：" + answer)
+            throw new Exception("Explicit teacher key contract failed or bypassed image verification");
         foreach (string changed in new[] { stem.Replace("24", "20"), stem.Replace("4个", "5个"),
             stem.Replace("=", "<"), stem.Split('\n')[0], stem + "\n请另写证明。", stem + "\n" + stem })
-            if (f.Model.Library.TeacherAnswer(changed) != null)
+            if (contractModel.Library.TeacherAnswer(changed) != null)
                 throw new Exception("Teacher key applied to changed question");
         string other = Path.Combine(f.Library, "other.txt");
         File.WriteAllText(other, stem + "\n答：其他结果。");
         await f.Refresh();
-        if (f.Model.Library.TeacherAnswer(stem) != null || f.Model.FindReference(stem, 4096).Text != "")
+        await contractIndex.Library.RefreshAsync(default);
+        if (contractModel.Library.TeacherAnswer(stem) != null || contractModel.FindReference(stem, 4096).Text != "")
             throw new Exception("Conflicting keys were not rejected");
         File.WriteAllText(other, "普通资料应该如何处理？\n答：仅供参考。");
         await f.Refresh();
-        if (f.Model.Library.TeacherAnswer("普通资料应该如何处理？") != null)
+        await contractIndex.Library.RefreshAsync(default);
+        if (contractModel.Library.TeacherAnswer("普通资料应该如何处理？") != null)
             throw new Exception("Ordinary reference bypassed generation");
     }
 

@@ -20,6 +20,8 @@ internal sealed class DocumentLibrary
 
     private readonly string directory;
     private readonly string runtime;
+    private readonly ITeacherAuthority authority;
+    private readonly IOptionIndependenceOracle independence;
     private readonly Dictionary<string, Document> files = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, FailedFile> failures = new(StringComparer.OrdinalIgnoreCase);
     private Snapshot snapshot = new([], new(), [], 0, new());
@@ -27,17 +29,19 @@ internal sealed class DocumentLibrary
 
     private sealed record Document(long Size, DateTime WriteTime, Passage[] Passages, string? CachePath = null);
     private sealed record FailedFile(long Size, DateTime WriteTime, DateTime RetryAfter);
-    internal sealed record Passage(string Source, string Text, bool Quiz = false);
+    internal sealed record Passage(string Source, string Text, bool Quiz = false, string? ContentSha256 = null);
     private sealed record Posting(int DocId, int Freq);
     private sealed record Snapshot(Passage[] Passages, Dictionary<string, Posting[]> Terms, int[] DocLengths, double AvgDocLength,
-        Dictionary<string, List<(LibraryQuestions.Question Question, string Source)>> Questions);
+        Dictionary<string, List<(LibraryQuestions.Question Question, string Source, string? ContentSha256)>> Questions);
 
     internal LibraryStatus Status => Volatile.Read(ref status);
 
-    internal DocumentLibrary(string directory, string runtime)
+    internal DocumentLibrary(string directory, string runtime, ITeacherAuthority? authority = null, IOptionIndependenceOracle? independence = null)
     {
         this.directory = directory;
         this.runtime = runtime;
+        this.authority = authority ?? DenyAllTeacherAuthority.Instance;
+        this.independence = independence ?? DenyRawShuffleOracle.Instance;
     }
 
     internal async Task WatchAsync(CancellationToken cancellation)
@@ -180,12 +184,12 @@ internal sealed class DocumentLibrary
     {
         Passage[] all = files.Values.SelectMany(document => document.Passages).ToArray();
         // Index all exact candidates, including duplicates beyond the BM25 top-k.
-        var questions = new Dictionary<string, List<(LibraryQuestions.Question, string)>>(StringComparer.Ordinal);
+        var questions = new Dictionary<string, List<(LibraryQuestions.Question, string, string?)>>(StringComparer.Ordinal);
         foreach (var p in all.Where(p => p.Quiz))
         {
             if (LibraryQuestions.Parse(p.Text, document: true) is not { } question) continue;
             if (!questions.TryGetValue(question.Stem, out var list)) questions[question.Stem] = list = [];
-            list.Add((question, p.Source));
+            list.Add((question, p.Source, p.ContentSha256));
         }
         var docLengths = new int[all.Length];
         var postings = new Dictionary<string, List<Posting>>(StringComparer.Ordinal);
@@ -215,22 +219,44 @@ internal sealed class DocumentLibrary
             avgLen, questions));
     }
 
-    internal (string? Answer, string? Source, bool Conflict, bool TeacherAnswer) Resolve(LibraryQuestions.Question query)
+    internal (string? Answer, string? Source, bool Conflict, bool TeacherAnswer, bool SameOrder, bool VerifiedIndependent) Resolve(LibraryQuestions.Question query)
     {
+        if (query.MissingContext) return default;
         if (!Volatile.Read(ref snapshot).Questions.TryGetValue(query.Stem, out var matches)) return default;
         string[] options = query.Contents;
         string? answer = null, source = null;
         bool teacher = false;
-        foreach (var (candidate, origin) in matches)
+        bool matchedSameOrder = false;
+        bool matchedVerifiedIndependent = false;
+        foreach (var (candidate, origin, contentSha256) in matches)
         {
-            if (!options.SequenceEqual(candidate.Contents)) continue;
-            if (answer != null && !LibraryQuestions.SameAnswer(answer, candidate.Answer!)) return (null, null, true, false);
+            if (candidate.MissingContext || candidate.Options.Length != query.Options.Length) continue;
+            bool sameOrder;
+            bool certified = false;
+            if (candidate.Options.Length > 0)
+            {
+                sameOrder = query.OrderedContents.SequenceEqual(candidate.OrderedContents);
+                certified = query.PositionDependence != LibraryQuestions.OptionPositionDependence.Dependent
+                    && candidate.PositionDependence != LibraryQuestions.OptionPositionDependence.Dependent
+                    && options.SequenceEqual(candidate.Contents)
+                    && independence.IsCertifiedIndependent(query, candidate, origin);
+                if (!sameOrder && !certified) continue;
+            }
+            else
+            {
+                sameOrder = true;
+            }
+            if (answer != null && !LibraryQuestions.SameAnswer(answer, candidate.Answer!))
+                return (null, null, true, false, false, false);
+            matchedSameOrder |= sameOrder;
+            matchedVerifiedIndependent |= certified;
             if (teacher) continue;
-            teacher = candidate.TeacherAnswer && (origin.EndsWith(".md", StringComparison.OrdinalIgnoreCase) ||
-                origin.EndsWith(".txt", StringComparison.OrdinalIgnoreCase));
+            teacher = candidate.TeacherLabel
+                && !string.IsNullOrEmpty(contentSha256)
+                && authority.IsAuthorized(directory, origin, contentSha256);
             if (answer == null || teacher) (answer, source) = (candidate.Answer, origin);
         }
-        return (answer, source, false, teacher);
+        return (answer, source, false, teacher, answer != null && matchedSameOrder, answer != null && matchedVerifiedIndependent);
     }
 
     internal (string Answer, string Source)? TeacherAnswer(string text)
@@ -291,10 +317,21 @@ internal sealed class DocumentLibrary
 
         if (file.Length > 20 * 1024 * 1024)
             throw new InvalidOperationException("单份 TXT、MD 或 DOCX 请拆分到 20 MB 以内。");
-        string text = file.Extension.Equals(".docx", StringComparison.OrdinalIgnoreCase)
-            ? ReadWord(file.FullName) : await File.ReadAllTextAsync(file.FullName, cancellation).ConfigureAwait(false);
+        string text;
+        string? contentSha256 = null;
+        if (file.Extension.Equals(".docx", StringComparison.OrdinalIgnoreCase))
+        {
+            text = ReadWord(file.FullName);
+        }
+        else
+        {
+            byte[] bytes = await File.ReadAllBytesAsync(file.FullName, cancellation).ConfigureAwait(false);
+            contentSha256 = Convert.ToHexString(SHA256.HashData(bytes));
+            using var reader = new StreamReader(new MemoryStream(bytes), Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+            text = reader.ReadToEnd();
+        }
         string relative = Path.GetRelativePath(directory, file.FullName);
-        return (Chunk(relative, text).ToArray(), null);
+        return (Chunk(relative, text, contentSha256).ToArray(), null);
     }
 
     private static string ReadWord(string path)
@@ -408,7 +445,7 @@ internal sealed class DocumentLibrary
         return (text.Split('\f').SelectMany((page, index) => Chunk($"{relative} 第 {index + 1} 页", page)).ToArray(), cached);
     }
 
-    internal static IEnumerable<Passage> Chunk(string source, string text)
+    internal static IEnumerable<Passage> Chunk(string source, string text, string? contentSha256 = null)
     {
         string normalized = Regex.Replace(text.ReplaceLineEndings("\n").Trim(), @"[ \t]+", " ");
         normalized = Regex.Replace(normalized, @"\n{3,}", "\n\n");
@@ -416,7 +453,7 @@ internal sealed class DocumentLibrary
 
         foreach (var (section, quiz) in LibraryQuestions.Sections(normalized))
         {
-            if (quiz) yield return new(source, section, true);
+            if (quiz) yield return new(source, section, true, contentSha256);
             else foreach (var piece in ChunkNotes(source, section)) yield return piece;
         }
     }

@@ -20,40 +20,79 @@ internal sealed class ExamRequest(AnswerStrategy strategy)
     }
     internal void Conflict() => Match = "conflict";
     internal void Notes() => Match = "notes";
-    internal void Exact(IReadOnlyList<(LibraryQuestions.Question Query, string Answer)> found, bool stable, string[] references)
+    internal readonly record struct ExactEvidence(
+        LibraryQuestions.Question Query,
+        string Answer,
+        bool SameOrder,
+        bool VerifiedIndependent);
+
+    internal static bool ValidateExact(ExamPaper? paper, IReadOnlyList<ExactEvidence> found, string[] references)
     {
-        References = references;
-        Match = "exact";
-        var paper = Paper;
-        if (paper == null || !stable || found.Count == 0 || found.Count != paper.Parts.Length) return;
-        var lines = new List<string>();
-        foreach (var (query, answer) in found)
+        if (found.Count == 0 || references.Length != found.Count || references.Any(string.IsNullOrWhiteSpace)) return false;
+        if (paper != null && found.Count != paper.Parts.Length) return false;
+
+        foreach (var ev in found)
         {
-            string? candidate = null;
-            if (query.Options.Length > 0)
+            if (string.IsNullOrWhiteSpace(ev.Answer) || ev.Query.MissingContext) return false;
+            if (ev.Query.Options.Length > 0)
             {
-                var values = answer.Split('\n');
-                var letters = query.Options.Select((option, i) => (option, i))
+                if (ev.Query.Options.Length < 2 || ev.Query.Options.Any(string.IsNullOrWhiteSpace)) return false;
+                if (ev.Query.OrderedContents.Distinct(StringComparer.Ordinal).Count() != ev.Query.Options.Length) return false;
+                if (!ev.SameOrder && (!ev.VerifiedIndependent || ev.Query.PositionDependence == LibraryQuestions.OptionPositionDependence.Dependent))
+                    return false;
+                var values = ev.Answer.Split('\n');
+                var letters = ev.Query.Options.Select((option, i) => (option, i))
                     .Where(x => values.Any(value => LibraryQuestions.SameAnswer(value, x.option)))
                     .Select(x => (char)('A' + x.i)).ToArray();
                 if (letters.Length == 0 || letters.Length != values.Length ||
-                    paper.Kind == ExamKind.Single && letters.Length != 1) return;
+                    paper?.Kind == ExamKind.Single && letters.Length != 1) return false;
+            }
+        }
+        return true;
+    }
+
+    internal bool Exact(IReadOnlyList<ExactEvidence> found, bool stable, string[] references, ExamPaper? paperOverride = null)
+    {
+        var paper = Paper;
+        var effectivePaper = paper ?? paperOverride;
+        // Validate every item BEFORE mutating References, Match, or Shadow.
+        if (!ValidateExact(effectivePaper, found, references)) return false;
+
+        References = references.ToArray();
+        Match = "exact";
+        if (paper == null || !stable || !Strategy.ShadowLookup) return true;
+
+        var lines = new List<string>();
+        foreach (var ev in found)
+        {
+            string? candidate = null;
+            if (ev.Query.Options.Length > 0)
+            {
+                if (!ev.VerifiedIndependent || ev.Query.PositionDependence == LibraryQuestions.OptionPositionDependence.Dependent)
+                    return true;
+                var values = ev.Answer.Split('\n');
+                var letters = ev.Query.Options.Select((option, i) => (option, i))
+                    .Where(x => values.Any(value => LibraryQuestions.SameAnswer(value, x.option)))
+                    .Select(x => (char)('A' + x.i)).ToArray();
+                if (letters.Length == 0 || letters.Length != values.Length ||
+                    paper.Kind == ExamKind.Single && letters.Length != 1) return true;
                 candidate = new string(letters);
             }
             else if (paper.Kind == ExamKind.Judgment)
             {
-                candidate = answer.Trim().TrimEnd('。', '.') switch
+                candidate = ev.Answer.Trim().TrimEnd('。', '.') switch
                 {
                     "正确" or "对" or "√" or "✓" => paper.TrueMark ?? "对",
                     "错误" or "错" or "×" or "✗" => paper.FalseMark ?? "错",
                     _ => null
                 };
-                if (candidate == null) return;
+                if (candidate == null) return true;
             }
-            else candidate = answer;
+            else candidate = ev.Answer;
             lines.Add(found.Count == 1 ? candidate : $"{paper.Numbers[lines.Count]}. {candidate}");
         }
-        if (Strategy.ShadowLookup) Shadow = string.Join('\n', lines);
+        Shadow = string.Join('\n', lines);
+        return true;
     }
 
     internal int Budget(string model, int context, bool image, int baseline, double tps)
@@ -66,10 +105,8 @@ internal sealed class ExamRequest(AnswerStrategy strategy)
         if (paper.SharedOptions) return Math.Min(max, small ? 512 : 384);
         var (low, high) = paper.Kind switch
         {
-            ExamKind.Judgment or ExamKind.Choice or ExamKind.Single or ExamKind.Multiple
-                when Match == "exact" && !paper.Complex => small ? (48, 64) : (32, 32),
-            // Unassisted 2B choices regressed in the 0–256 token trial. Keep the
-            // larger allowance unless the reference is a verified exact match.
+            // ADR-011 3A: Retrieval exact hit NEVER lowers reasoning budget.
+            // Unassisted 2B choices regressed in the 0–256 token trial.
             ExamKind.Single or ExamKind.Choice or ExamKind.Multiple when small => (384, 384),
             ExamKind.Judgment or ExamKind.Single or ExamKind.Choice when !paper.Complex => small ? (96, 128) : (64, 96),
             ExamKind.Multiple when !paper.Complex => (96, 160),

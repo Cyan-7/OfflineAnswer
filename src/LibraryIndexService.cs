@@ -16,10 +16,10 @@ internal sealed class LibraryIndexService : IDisposable
 
 	internal DocumentLibrary Library => library;
 
-	internal LibraryIndexService(string directory, string runtime)
+	internal LibraryIndexService(string directory, string runtime, ITeacherAuthority? authority = null, IOptionIndependenceOracle? independence = null)
 	{
 		this.directory = directory;
-		library = new DocumentLibrary(directory, runtime);
+		library = new DocumentLibrary(directory, runtime, authority, independence);
 	}
 
 	internal void SetEnabled(bool enabled)

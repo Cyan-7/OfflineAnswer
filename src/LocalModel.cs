@@ -709,7 +709,7 @@ internal sealed class LocalModel(string root, AppSettings settings, LibraryIndex
 		string[] parts = paper?.Parts ?? LibraryQuestions.SplitQuery(query);
 		if (parts.Length == 0) return ("", null);
 		var extracts = new List<string>();
-		var evidence = new List<(LibraryQuestions.Question, string)>();
+		var evidence = new List<ExamRequest.ExactEvidence>();
 		var excerpts = new List<string>();
 		string? source = null;
 		foreach (string part in parts)
@@ -722,7 +722,9 @@ internal sealed class LocalModel(string root, AppSettings settings, LibraryIndex
 			if (hit.Conflict) { exam?.Conflict(); return ("", null); }
 			string? answer = hit.Answer;
 			string? origin = hit.Source;
-			if (courseAnswers.Value.Find(part) is string key)
+			bool sameOrder = hit.SameOrder;
+			bool verifiedIndependent = hit.VerifiedIndependent;
+			if (!question.MissingContext && courseAnswers.Value.Find(part) is string key)
 			{
 				// The packaged bank verifies the complete question including option order.
 				// Resolve its key against those options too, never expose its answer letters.
@@ -732,16 +734,18 @@ internal sealed class LocalModel(string root, AppSettings settings, LibraryIndex
 				{ exam?.Conflict(); return ("", null); }
 				answer = bank;
 				origin = "课程题库";
+				sameOrder = true;
+				verifiedIndependent = false;
 			}
 			if (answer == null)
 			{
-				if (parts.Length > 1 || question.Options.Length > 0 || LibraryQuestions.LooksLikeQuiz(part))
+				if (parts.Length > 1 || question.Options.Length > 0 || LibraryQuestions.LooksLikeQuiz(part) || question.MissingContext)
 					return ("", null);
 				var notes = FindNotes(part, budget, image);
 				if (notes.Source != null) exam?.Notes();
 				return notes;
 			}
-			evidence.Add((question, answer));
+			evidence.Add(new(question, answer, sameOrder, verifiedIndependent));
 			string excerpt = LibraryQuestions.Format(question, answer, budget);
 			if (excerpt.Length == 0) return ("", null);
 			excerpts.Add(excerpt);
@@ -750,7 +754,11 @@ internal sealed class LocalModel(string root, AppSettings settings, LibraryIndex
 		}
 		string result = string.Join("\n\n", extracts);
 		if (EstimateTokens(result) > budget) return ("", null);
-		exam?.Exact(evidence, Library.Status is { Indexing: false, FailedFiles: 0 }, excerpts.ToArray());
+		string[] excerptArray = excerpts.ToArray();
+		bool accepted = exam != null
+			? exam.Exact(evidence, Library.Status is { Indexing: false, FailedFiles: 0 }, excerptArray, paper)
+			: ExamRequest.ValidateExact(paper, evidence, excerptArray);
+		if (!accepted) return ("", null);
 		return (result, source);
 	}
 

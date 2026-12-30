@@ -6,8 +6,25 @@ namespace OfflineAnswer;
 // A question is an atomic unit. Never recover its answer from an overlapping text chunk.
 internal static class LibraryQuestions
 {
-    internal sealed record Question(string Stem, string[] Options, string? Answer, bool TeacherAnswer = false)
+    internal enum OptionPositionDependence
     {
+        Independent,
+        Dependent,
+        Unknown
+    }
+
+    internal readonly record struct PositionDependenceResult(OptionPositionDependence Dependence, string Reason);
+
+    internal sealed record Question(
+        string Stem,
+        string[] Options,
+        string? Answer,
+        bool TeacherLabel = false,
+        OptionPositionDependence PositionDependence = OptionPositionDependence.Unknown,
+        string PositionDependenceReason = "unverified",
+        bool MissingContext = false)
+    {
+        internal string[] OrderedContents { get; } = Options.Select(Canonical).ToArray();
         internal string[] Contents { get; } = Options.Select(Canonical).Order(StringComparer.Ordinal).ToArray();
     }
 
@@ -26,6 +43,165 @@ internal static class LibraryQuestions
     private static readonly Regex MultiSpace = new(@"\s+", RegexOptions.Compiled);
     private static readonly Regex ChineseSpace = new(@"(?<=[一-鿿，。？！、,?:;]) | (?=[一-鿿，。？！、,?:;])", RegexOptions.Compiled);
     private static readonly Regex UnitSpace = new(@"(?<=[0-9]) (?=(?:MSS|RTT)(?![A-Za-z0-9_]))", RegexOptions.Compiled);
+
+    // =========================================================================
+    // M1 safety guard (S1-013, ADR-011 1A); satisfies B04-L11 / B04-22 / B05-L13.
+    // Raw documents carry no verifiable proof of option independence.
+    // Therefore, choice questions are classified strictly as:
+    //   - Dependent: structural disqualifiers, cross-option label references,
+    //                or explicit positional/aggregate anchors.
+    //   - Unknown:   everything else (including missing external context).
+    // Raw prose NEVER returns Independent, and no heuristic synonym wordlist is
+    // used to guess order-neutrality. Shuffled set-remapping requires an
+    // explicit IOptionIndependenceOracle certification (DenyRawShuffleOracle in
+    // production). Formal recovery is owned by S1-006 / S1-008.
+    // =========================================================================
+
+    private static readonly Regex LabelRefStem = new(
+        @"(?:选项\s*[A-H]|[A-H]\s*项|(?i:\b(?:option|choice)s?\s+[A-H]\b))",
+        RegexOptions.Compiled);
+
+    private static readonly Regex LabelRefOption = new(
+        @"(?:选项|上述|以上|仅选|只选|除选项)\s*[A-H]" +
+        @"|[A-H]\s*项" +
+        @"|除\s*[A-H]\s*(?:项|选项)?(?:外|以外|之外)" +
+        @"|与\s*[A-H]\s*(?:项|选项)?(?:相同|相反)" +
+        @"|^(?:仅|只有|同|选)\s*[A-H](?:\s*项)?[。.]?$" +
+        @"|(?i:\b(?:option|choice)s?\s+[A-H]\b)" +
+        @"|[①-⑧Ⅰ-Ⅷ]\s*[、和与及或,，/＆&]\s*[①-⑧Ⅰ-Ⅷ]" +
+        @"|^(?:仅|只有)\s*[①-⑧Ⅰ-Ⅷ][。.]?$",
+        RegexOptions.Compiled);
+
+    private static readonly Regex LabelComboOption = new(
+        @"^(?:(?:仅|只有|选项|上述|以上|选|同时选|(?i:both|either|neither|only))\s*)?" +
+        @"(?<list>[A-H](?:\s*(?:[、和与及或,，/＆&]|(?i:and|or))\s*[A-H])+)" +
+        @"(?:\s*(?:两项|三项|四项|项|选项|(?i:(?:are|is)\s+(?:correct|true|false|wrong|incorrect))))?[。.]?$",
+        RegexOptions.Compiled);
+
+    private static readonly Regex ExplicitPositionalOption = new(
+        @"(?:以上|上述|前述|其余|前者|后者" +
+        @"|(?:前|后|上|下|首|尾|最前|最后|相邻)[一二两三四五六七八\d]?(?:个)?(?:项|选项)" +
+        @"|第[一二三四五六七八1-8](?:个)?(?:项|选项)" +
+        @"|(?i:\b(?:all|none|both|neither|either)\s+of\s+the\s+(?:above|following|preceding|below|options|choices)\b))",
+        RegexOptions.Compiled);
+
+    private static readonly Regex ExplicitAggregateOption = new(
+        @"^(?:全部|全|均|都|皆|两者|三者|无一|无)(?:是|非|对|错|正确|错误|成立|不成立|不对|不是|都是|都不是|可|正确选项|正确答案)[。.]?$",
+        RegexOptions.Compiled);
+
+    private static readonly Regex ExplicitPositionalStem = new(
+        @"(?:前|后|头|尾|首|末|相邻|连续|紧邻)[一二两三四五六七八\d]?(?:个)?(?:选项|项)" +
+        @"|第[一二三四五六七八1-8](?:个)?(?:选项|项)" +
+        @"|(?:选项|上述|以下)(?:的)?(?:先后|排列|展示|原有)?顺序" +
+        @"|(?i:\b(?:first|second|third|fourth|last|previous|next|preceding|following)\s+(?:two|three|option|options|item|items|choice|choices)\b)",
+        RegexOptions.Compiled);
+
+    private static readonly Regex ExternalContextRef = new(
+        // Chinese spatial/anaphoric figure & table cues (guard CS compound nouns like 路由表 / 哈希表 / 无向图)
+        @"(?:如|下|上|左|右|附|原|见|据|看)图|(?<!理)由图|(?:如|下|上|左|右|附|原|见|据|看)表|(?<!路|理)由表" +
+        @"|(?<!无向|有向|连通|简单|完全|二分|加权|平面|带权|树和|子|补|原(?<=原))图中|图所示|图示" +
+        @"|(?<!路由|哈希|顺序|页|链|符号|状态|邻接|真值|索引|查找|散列|数据|分节|段|转置|对照|列)表中|表所示|表格中|表格所示" +
+        // Chinese numbered/lettered/labeled visual & tabular artifacts (e.g. 图A, 图1, 图甲, 图(a), 表1, 表格2; guard graph theory 无向图G / 图G=)
+        @"|(?<!无向|有向|连通|简单|完全|二分|加权|平面|带权|子|补)(?:图|表|表格|图表|示意图|流程图|电路图|波形图|曲线图|统计图|地图|图片|插图|照片)\s*(?:[A-Za-z](?![A-Za-z=])|[甲乙丙丁戊己庚辛一二三四五六七八九十0-9①-⑧Ⅰ-Ⅷ]|[（(]\s*[A-Za-z0-9甲乙丙丁一二三四五六七八]\s*[）)])" +
+        // Chinese verb/ordinal/deictic visual, tabular, material, passage, and previous-question references
+        @"|(?:根据|依据|按照|结合|参照|参考|阅读|观察|分析)\s*(?:上述|以下|下列|下面|上面|左侧|右侧|前面|后面|所给|给出(?:的)?|提供(?:的)?|本|该|此|第[一二三四五六七八九十0-9]+(?:个|张|幅|份|段|则|篇)?)?\s*(?:图|图表|图示|图片|插图|照片|示意图|流程图|电路图|波形图|曲线图|统计图|地图|表|表格|数据表|统计表|材料|资料|短文|文章|文本|片段|案例|情景|对话)" +
+        @"|(?:材料|资料|短文|片段|案例|文本)\s*(?:[一二三四五六七八九十0-9①-⑧Ⅰ-Ⅷ甲乙丙丁A-Za-z]|[（(]\s*[一二三四五六七八九十0-9甲乙丙丁A-Za-z]\s*[）)])" +
+        @"|第[一二三四五六七八九十0-9]+(?:个|张|幅|份|段|则|篇)?(?:图|图表|图片|表|表格|材料|资料|短文|片段|案例|题)" +
+        @"|(?:以下|上述|下列|如下|前面|后面|所给|给出(?:的)?)(?:材料|资料|表格|图表|短文|案例|数据)|材料中|资料中|上题|上一题|前题|上文|前文" +
+        // English visual/tabular abbreviations with dot (Fig. 1, Figs. 1-2, Tab. 1, Tbl. 2)
+        @"|(?i:\b(?:figs?\.|tabs?\.|tbls?\.)(?:\s*(?:[0-9]+(?:\.[0-9]+)?|[A-Za-z]\b|[IVX]+\b|\([a-z0-9]\)|below|above|shown|given))?)" +
+        // English definite external visual/tabular/material nouns (the table/chart/plot/passage/excerpt/figure/previous question; does NOT match "the hash table" or "a routing table")
+        @"|(?i:\bthe\s+(?:(?:first|second|third|fourth|next|previous|following|above|below|given|attached|accompanying|left|right)\s+)?(?:fig(?:ure)?s?|diagrams?|images?|pictures?|photos?|illustrations?|screenshots?|schematics?|waveforms?|tables?|charts?|plots?|passages?|excerpts?|materials?|transcripts?|previous\s+question|above\s+(?:text|passage|question|problem|table|chart|graph|data))\b)" +
+        // English numbered/labeled visual/tabular/material artifacts (Figure A, Table 1, Table II, Passage 1)
+        @"|(?i:\b(?:fig(?:ure)?s?|diagrams?|images?|pictures?|photos?|illustrations?|charts?|graphs?|plots?|circuits?|schematics?|tables?|waveforms?|screenshots?|passages?|excerpts?|materials?)\s+(?:[0-9]+(?:\.[0-9]+)?|[IVX]+\b|[A-F]\b|\([a-z0-9]\)))" +
+        // English positional/ordinal/deictic visual/tabular/material cues
+        @"|(?i:\b(?:below|above|following|attached|given|accompanying|first|second|third)\s+(?:fig(?:ure)?s?|diagrams?|images?|pictures?|photos?|illustrations?|charts?|graphs?|plots?|circuits?|schematics?|tables?|waveforms?|screenshots?|passages?|excerpts?|materials?)\b)" +
+        @"|(?i:\b(?:fig(?:ure)?s?|diagrams?|images?|pictures?|photos?|illustrations?|charts?|graphs?|plots?|circuits?|schematics?|tables?|waveforms?|screenshots?|passages?|excerpts?|materials?)\s+(?:below|above|shown|given|attached|illustrated|depicted|on\s+the\s+(?:left|right))\b)" +
+        // English prepositional/verb-linked external references (restoring standalone "in" & covering "in the table/passage/excerpt/previous question")
+        @"|(?i:\b(?:see|shown\s+in|illustrated\s+in|depicted\s+in|given\s+in|based\s+on|according\s+to|refer(?:ring)?\s+to|read(?:ing)?|in|from)\s+(?:the\s+)?(?:(?:first|second|third|above|below|following|given|attached|previous)\s+)?(?:fig(?:ure)?s?|diagrams?|images?|pictures?|photos?|illustrations?|charts?|plots?|schematics?|tables?|waveforms?|screenshots?|passages?|excerpts?|materials?|transcripts?|previous\s+question|above\s+(?:text|passage|question|problem|data))\b)" +
+        @"|(?i:\b(?:see|shown\s+in|illustrated\s+in|depicted\s+in|given\s+in|based\s+on|according\s+to|refer(?:ring)?\s+to)\s+(?:the\s+)?(?:(?:first|second|third|above|below|following|given)\s+)?(?:graphs?|circuits?)\b)" +
+        @"|(?i:\b(?:in|from)\s+the\s+(?:(?:first|second|third|above|below|following|given)\s+)?(?:graphs?|circuits?)\b)",
+        RegexOptions.Compiled);
+
+    internal static bool HasExternalContextReference(string canonicalText) =>
+        ExternalContextRef.IsMatch(canonicalText);
+
+    internal static bool HasExternalContextReference(string canonicalStem, IReadOnlyList<string> canonicalOptions) =>
+        HasExternalContextReference(canonicalStem) || canonicalOptions.Any(HasExternalContextReference);
+
+    internal static PositionDependenceResult AnalyzePositionDependenceDetailed(string stem, IReadOnlyList<string> options)
+    {
+        if (options.Count == 0)
+            return new(OptionPositionDependence.Independent, "non_choice");
+        string[] canonicalOptions = options.Select(Canonical).ToArray();
+        return AnalyzePositionDependenceFromCanonical(Canonical(stem), canonicalOptions);
+    }
+
+    internal static OptionPositionDependence AnalyzePositionDependence(string stem, IReadOnlyList<string> options) =>
+        AnalyzePositionDependenceDetailed(stem, options).Dependence;
+
+    private static PositionDependenceResult AnalyzePositionDependenceFromCanonical(string canonicalStem, string[] canonicalOptions)
+    {
+        // Structural disqualifiers + cross-option reference graph + compact explicit positional/aggregate anchors.
+        if (canonicalOptions.Length < 2 || canonicalOptions.Any(string.IsNullOrWhiteSpace))
+            return new(OptionPositionDependence.Dependent, "invalid_option_count_or_blank");
+
+        if (canonicalOptions.Distinct(StringComparer.Ordinal).Count() != canonicalOptions.Length)
+            return new(OptionPositionDependence.Dependent, "duplicate_options");
+
+        if (HasCrossOptionLabelReference(canonicalStem, canonicalOptions))
+            return new(OptionPositionDependence.Dependent, "cross_option_label_reference");
+
+        if (ExplicitPositionalStem.IsMatch(canonicalStem))
+            return new(OptionPositionDependence.Dependent, "explicit_positional_stem");
+
+        foreach (string opt in canonicalOptions)
+        {
+            if (ExplicitPositionalOption.IsMatch(opt))
+                return new(OptionPositionDependence.Dependent, "explicit_positional_option");
+            if (ExplicitAggregateOption.IsMatch(opt))
+                return new(OptionPositionDependence.Dependent, "explicit_aggregate_option");
+        }
+
+        if (HasExternalContextReference(canonicalStem, canonicalOptions))
+            return new(OptionPositionDependence.Unknown, "external_context_dependency");
+
+        // ADR-011 1A: Never infer Independent from raw natural-language prose.
+        return new(OptionPositionDependence.Unknown, "unproven_raw_document");
+    }
+
+    private static bool HasCrossOptionLabelReference(string canonicalStem, string[] canonicalOptions)
+    {
+        if (LabelRefStem.IsMatch(canonicalStem))
+            return true;
+
+        char maxLabel = (char)('A' + Math.Min(canonicalOptions.Length, 8) - 1);
+        foreach (string opt in canonicalOptions)
+        {
+            if (LabelRefOption.IsMatch(opt))
+                return true;
+
+            var combo = LabelComboOption.Match(opt);
+            if (combo.Success)
+            {
+                bool allActiveLabels = true;
+                int letterCount = 0;
+                foreach (Match letter in Regex.Matches(combo.Groups["list"].Value, @"[A-H]"))
+                {
+                    char ch = letter.Value[0];
+                    if (ch < 'A' || ch > maxLabel)
+                    {
+                        allActiveLabels = false;
+                        break;
+                    }
+                    letterCount++;
+                }
+                if (allActiveLabels && letterCount >= 2)
+                    return true;
+            }
+        }
+        return false;
+    }
 
     // Preserve case, decimal points, exponents, signs, blank position and number order.
     // FormKC would collapse e.g. 2² into 22. Only fold full-width ASCII punctuation.
@@ -94,7 +270,7 @@ internal static class LibraryQuestions
         var options = new List<string>();
         string? key = bankKey;
         string? written = null;
-        bool teacherAnswer = false;
+        bool teacherLabel = false;
         bool explanation = false;
         for (int i = 0; i < lines.Length; i++)
         {
@@ -112,8 +288,8 @@ internal static class LibraryQuestions
                 string content = answer.Groups["value"].Value.Trim();
                 if (options.Count == 0)
                 {
-                    // Only a self-contained, explicitly marked line opts into verbatim delivery.
-                    teacherAnswer = answer.Groups["teacher"].Success && i == lines.Length - 1;
+                    // Only parses the text label; external authority is checked separately by TeacherAuthority.
+                    teacherLabel = answer.Groups["teacher"].Success && i == lines.Length - 1;
                     written = (content + "\n" + string.Join('\n', lines.Skip(i + 1))).Trim();
                     if (written.Length == 0 || LooksLikeQuiz(written) || ChoiceKey.IsMatch(written) ||
                         Regex.IsMatch(written, @"^(?:选|选择|应选)?[A-H]{1,8}(?:[。．、.，,\s]|$)")) return null;
@@ -150,7 +326,7 @@ internal static class LibraryQuestions
                 stem.SkipLast(1).All(line => line.EndsWith('\\')))
                 raw = raw.Replace("\\\n", "\n");
             string name = UnitSpace.Replace(Canonical(raw), "");
-            return name.Length < (document ? 8 : 1) ? null : new(name, [], written, teacherAnswer);
+            return name.Length < (document ? 8 : 1) ? null : new(name, [], written, teacherLabel, OptionPositionDependence.Independent, "non_choice", HasExternalContextReference(name));
         }
         if (options.Count < 2 || options.Any(string.IsNullOrWhiteSpace)) return null;
         string[] contents = options.Select(Canonical).ToArray();
@@ -169,14 +345,16 @@ internal static class LibraryQuestions
         }
         string normalized = Canonical(raw);
         if (normalized.Length < 6) return null;
-        if (key == null) return document ? null : new(normalized, options.ToArray(), null);
+        var dep = AnalyzePositionDependenceFromCanonical(normalized, contents);
+        bool missingContext = HasExternalContextReference(normalized, contents);
+        if (key == null) return document ? null : new(normalized, options.ToArray(), null, false, dep.Dependence, dep.Reason, missingContext);
         if (!ChoiceKey.IsMatch(key)) return null;
         var indices = key.Where(c => c is >= 'A' and <= 'H').Select(c => c - 'A').ToArray();
         if (indices.Length == 0 || indices.Distinct().Count() != indices.Length || indices.Any(i => i >= options.Count)) return null;
-        if (options.Any(o => Regex.IsMatch(o, @"(?:选项|上述|以上)?[A-H](?:[、和与及或,，][A-H])+(?:均|都|项|正确|错误)|[A-H]项(?:正确|错误)")))
-            return null; // a reference to other labels has no stable meaning after shuffling
+        // Order-first decoupling: preserve valid non-duplicate choice questions for exact same-order lookup.
+        // Shuffled set-remapping requires explicit IOptionIndependenceOracle certification inside DocumentLibrary.Resolve.
         string result = string.Join('\n', indices.OrderBy(i => contents[i], StringComparer.Ordinal).Select(i => options[i]));
-        return new(normalized, options.ToArray(), result);
+        return new(normalized, options.ToArray(), result, false, dep.Dependence, dep.Reason, missingContext);
     }
 
     internal static bool SameAnswer(string a, string b) =>
@@ -217,4 +395,16 @@ internal static class LibraryQuestions
         }
         return result.Count == 0 ? "" : prefix + string.Join('\n', result);
     }
+}
+
+internal interface IOptionIndependenceOracle
+{
+    bool IsCertifiedIndependent(LibraryQuestions.Question query, LibraryQuestions.Question candidate, string source);
+}
+
+internal sealed class DenyRawShuffleOracle : IOptionIndependenceOracle
+{
+    internal static readonly DenyRawShuffleOracle Instance = new();
+    private DenyRawShuffleOracle() { }
+    public bool IsCertifiedIndependent(LibraryQuestions.Question query, LibraryQuestions.Question candidate, string source) => false;
 }
