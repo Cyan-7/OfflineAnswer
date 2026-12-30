@@ -470,6 +470,7 @@ public sealed partial class AnswerWindow : Window
 			QueueAutoHeight();
 		}
 
+		if (IsVisible) workflow.ConfirmPresentation(view);
 		rendered = view;
 		renderedRequestId = view.RequestId;
 		wasRenderedStreaming = view.Streaming;

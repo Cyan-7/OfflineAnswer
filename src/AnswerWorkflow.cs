@@ -85,6 +85,7 @@ internal sealed class AnswerWorkflow(
 
 	private sealed class AnswerRecord
 	{
+		internal RequestAccounting? Accounting;
 		internal required Guid RequestId { get; init; }
 		internal required CapturedQuestion Captured { get; set; }
 		internal byte[]? ImageCopy { get; set; }
@@ -125,6 +126,13 @@ internal sealed class AnswerWorkflow(
 	private string? liveReference;
 
 	public AnswerView View { get; private set; } = new();
+
+	internal void ConfirmPresentation(AnswerView view)
+	{
+		if (view.Phase is AnswerPhase.Running or AnswerPhase.Complete or AnswerPhase.Partial &&
+			view.Text.Length > 0 && ReferenceEquals(view, View))
+			history.Find(r => r.RequestId == view.RequestId)?.Accounting?.Presented(view.Text.Length);
+	}
 	public ProviderDescriptor CurrentProvider => provider.Descriptor;
 	public string Mode => provider.OnlineService is { } service ? $"在线 · {service}" : "本机";
 	public bool IsRunning => activeRun != null;
@@ -400,6 +408,9 @@ internal sealed class AnswerWorkflow(
 		IQuestionSource? directSource = null)
 	{
 		Guid requestId = Guid.NewGuid();
+		using var request = new RequestAccounting();
+		var captureTime = Stopwatch.StartNew();
+		var captureReason = GenerationEndReason.EmptyResponse;
 		using var linked = CancellationTokenSource.CreateLinkedTokenSource(token);
 		activeRun = linked;
 		activeRecord = null;
@@ -407,7 +418,7 @@ internal sealed class AnswerWorkflow(
 		try
 		{
 			var runToken = linked.Token;
-			var elapsed = Stopwatch.StartNew();
+			var elapsed = captureTime;
 			Publish(new(
 				Phase: AnswerPhase.Running,
 				Stage: "读取中",
@@ -427,6 +438,7 @@ internal sealed class AnswerWorkflow(
 			}
 			catch (Exception ex)
 			{
+				captureReason = GenerationInterrupted.Classify(ex);
 				Fail(ex.Message);
 				return;
 			}
@@ -450,11 +462,15 @@ internal sealed class AnswerWorkflow(
 
 			var record = PushRecord(requestId, captured, provider.Descriptor);
 			activeRecord = record;
-			await ExecuteRecordAsync(record, record.Captured, elapsed, runToken);
+			await ExecuteRecordAsync(record, record.Captured, elapsed, runToken, request: request);
 		}
-		catch (OperationCanceledException) when (activeRecord == null && linked.IsCancellationRequested && !token.IsCancellationRequested) { }
+		catch (OperationCanceledException) when (activeRecord == null && linked.IsCancellationRequested && !token.IsCancellationRequested)
+		{
+			captureReason = GenerationMonitor.CancellationReason;
+		}
 		catch (OperationCanceledException)
 		{
+			captureReason = GenerationMonitor.CancellationReason;
 			if (activeRecord is { Removed: false } current && current.Phase == AnswerPhase.Running)
 			{
 				current.Phase = AnswerPhase.Failed;
@@ -468,6 +484,7 @@ internal sealed class AnswerWorkflow(
 		}
 		catch (Exception ex)
 		{
+			captureReason = GenerationInterrupted.Classify(ex);
 			if (activeRecord is { Removed: false } current && current.Phase == AnswerPhase.Running)
 			{
 				current.Phase = AnswerPhase.Failed;
@@ -486,6 +503,7 @@ internal sealed class AnswerWorkflow(
 			liveReference = null;
 			activeRecord = null;
 			if (ReferenceEquals(activeRun, linked)) activeRun = null;
+			request.End(captureReason, false, 0, captureTime.ElapsedMilliseconds);
 		}
 	}
 
@@ -611,8 +629,12 @@ internal sealed class AnswerWorkflow(
 		return record;
 	}
 
-	private async Task ExecuteRecordAsync(AnswerRecord record, CapturedQuestion captured, Stopwatch elapsed, CancellationToken token, bool rerun = false)
+	private async Task ExecuteRecordAsync(AnswerRecord record, CapturedQuestion captured, Stopwatch elapsed, CancellationToken token, bool rerun = false,
+		RequestAccounting? request = null)
 	{
+		using var rerunRequest = request == null ? new RequestAccounting() : null;
+		var accounting = request ?? rerunRequest!;
+		record.Accounting = accounting;
 		using var test = FieldTestLog.Begin(FieldTestRoot);
 		Exception? failure = null;
 		try
@@ -642,9 +664,11 @@ internal sealed class AnswerWorkflow(
 		}
 		finally
 		{
+			var reason = failure == null ? record.EndReason : GenerationInterrupted.Classify(failure);
+			accounting.End(reason ?? GenerationMonitor.CancellationReason, record.Phase == AnswerPhase.Partial,
+				record.Phase == AnswerPhase.Complete ? record.Presentation!.Plain.Length : 0, elapsed.ElapsedMilliseconds);
 			if (test != null && !record.Removed)
 			{
-				var reason = failure == null ? record.EndReason : GenerationInterrupted.Classify(failure);
 				await test.SaveAsync(captured.Content, record.Origin, rerun, liveBuffer?.ToString() ?? "",
 					record.Phase == AnswerPhase.Complete ? record.Presentation?.Plain : null,
 					liveReference, record.Delivery, failure == null ? record.Phase : AnswerPhase.Failed,
@@ -792,7 +816,9 @@ internal sealed class AnswerWorkflow(
 		record.DeliveryCts = deliveryCts;
 		try
 		{
+			record.Accounting!.DeliveryStarted = true;
 			ClipboardWrite result = await destination.DeliverAsync(captured, presentation.Plain, elapsed.Elapsed, deliveryCts.Token);
+			record.Accounting.Delivery = result;
 			if (record.Removed || deliveryCts.IsCancellationRequested)
 				return;
 

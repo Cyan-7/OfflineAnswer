@@ -136,7 +136,10 @@ internal static partial class AppLog
 	internal static readonly AsyncLocal<string?> Request = new();
 	// Headless local comparisons must not mix benchmark traffic into user telemetry.
 	internal static bool OfflineEvaluation { get; set; }
-	private static readonly JsonSerializerOptions Json = new()
+	internal static readonly AsyncLocal<Action<string, object?>?> EvaluationSink = new();
+	private static long lostEvents;
+	internal static long LostEvents => Interlocked.Read(ref lostEvents);
+	internal static readonly JsonSerializerOptions Json = new()
 	{
 		PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
 		DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
@@ -153,6 +156,7 @@ internal static partial class AppLog
 	// messages, user content, settings, engine output or complete request objects.
 	internal static void Event(string name, object? data = null)
 	{
+		if (EvaluationSink.Value is { } capture) { capture(name, data); return; }
 		At(PathOnUsb, name, data, durable: false);
 		// One-way copy of measurements into the local test record. No content flows back.
 		if (name is "generation" or "image_ocr" or "request_end" or "tuning")
@@ -163,7 +167,7 @@ internal static partial class AppLog
 
 	internal static void At(string path, string name, object? data = null, bool durable = false)
 	{
-		if (OfflineEvaluation) return;
+		if (OfflineEvaluation || EvaluationSink.Value != null) return;
 		try
 		{
 			string? requestId = Request.Value;
@@ -174,7 +178,7 @@ internal static partial class AppLog
 				{
 					schema = 1, utc = DateTimeOffset.UtcNow, app = AppVersion.CurrentText,
 					build = typeof(AppLog).Assembly.ManifestModule.ModuleVersionId.ToString("N")[..12],
-					session = Session, seq, request = requestId, kind = name, data
+					session = Session, seq, request = requestId, kind = name, data, lostEvents = LostEvents == 0 ? (long?)null : LostEvents
 				}, Json);
 				if (checkedPath != path)
 				{
@@ -212,7 +216,11 @@ internal static partial class AppLog
 			}
 		}
 		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException
-			or NotSupportedException or ArgumentException or InvalidOperationException) { }
+			or NotSupportedException or ArgumentException or InvalidOperationException)
+		{
+			Interlocked.Increment(ref lostEvents);
+			checkedPath = null;
+		}
 	}
 
 	[GeneratedRegex(@"Bearer\s+[A-Za-z0-9._\-]+", RegexOptions.IgnoreCase)]

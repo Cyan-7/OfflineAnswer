@@ -160,6 +160,13 @@ if (args is ["--vision-smoke"])
 	return;
 }
 
+if (args is ["--evaluate"])
+{
+	await EvaluationTests.Run(report: true);
+	return;
+}
+await EvaluationTests.Run(report: false);
+
 // 1. Menu placement across monitors & DPI scales.
 foreach (var area in new[] { new Rectangle(-1920, 0, 1920, 1040), new Rectangle(0, 0, 1280, 720) })
 foreach (var panel in new[] {

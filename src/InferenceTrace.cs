@@ -28,12 +28,16 @@ internal static class InferenceTrace
 		private readonly Stopwatch timer = Stopwatch.StartNew();
 		internal readonly InferenceMetrics Metrics = new();
 		internal int? Http;
+		internal bool ProductPrompt, HasReference, QualityCheck;
 		internal string Finish = "interrupted";
 		public void Dispose()
 		{
 			var m = Metrics;
 			AppLog.Event("generation", new
 			{
+				attemptId = RequestAccounting.Current?.Attempt(m), itemId = RequestAccounting.Current?.ItemId,
+				requestId = AppLog.Request.Value, generatedChars = m.RawAnswerChars,
+				ProductPrompt, HasReference, QualityCheck,
 				load, number, budget, temperature, http = Http, finish = token.IsCancellationRequested ? GenerationMonitor.CancellationReason.ToString() : Finish,
 				finishReason = m.StopReasonRaw,
 				conciseVision = m.ConciseVision,

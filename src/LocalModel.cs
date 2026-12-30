@@ -355,10 +355,10 @@ internal sealed class LocalModel(string root, AppSettings settings, LibraryIndex
 
 	private async Task GenerateAsync(Question question, Func<AnswerChunk, ValueTask> emit, CancellationToken cancellation)
 	{
-		if (Volatile.Read(ref disposed) != 0) throw new OperationCanceledException(cancellation);
+		using var standalone = RequestAccounting.Current == null ? new RequestAccounting() : null;
+		var accounting = RequestAccounting.Current!;
 		using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellation, lifetime.Token);
 		var token = linked.Token;
-		AppLog.Request.Value ??= Guid.NewGuid().ToString("N")[..12];
 		var watch = Stopwatch.StartNew();
 		bool entered = false;
 		long? readyMs = null, firstTextMs = null;
@@ -371,6 +371,7 @@ internal sealed class LocalModel(string root, AppSettings settings, LibraryIndex
 		RequestStats stats = new();
 		try
 		{
+			if (Volatile.Read(ref disposed) != 0) throw new OperationCanceledException(cancellation);
 			await gate.WaitAsync(token).ConfigureAwait(false);
 			entered = true;
 			stage = "loading";
@@ -384,6 +385,7 @@ internal sealed class LocalModel(string root, AppSettings settings, LibraryIndex
 				token.ThrowIfCancellationRequested();
 				stats.RetrievalMs = watch.ElapsedMilliseconds - retrievalStart;
 				stats.ReferenceChars = stats.AnswerChars = teacher.Answer.Length;
+				accounting.NoGeneration = true;
 				stage = "teacher_answer";
 				FieldTestLog.Current?.Add("teacher_answer", new { teacher.Source, teacher.Answer });
 				await emit(new(Delta: teacher.Answer, ReferenceSource: teacher.Source)).ConfigureAwait(false);
@@ -467,7 +469,7 @@ internal sealed class LocalModel(string root, AppSettings settings, LibraryIndex
 		{
 			var endMem = HardwareProfile.ReadMemory();
 			long? engineWsMib = session?.ReadProcessMetrics().WorkingSetMib;
-			AppLog.Event("request_end", new { outcome, stage, endReason, partial = firstTextMs.HasValue && outcome != "ok" && endReason != GenerationEndReason.UserCancelled, model = InferenceTrace.Model(model.File),
+			accounting.EngineSummary = new { outcome, stage, endReason, partial = firstTextMs.HasValue && outcome != "ok" && endReason != GenerationEndReason.UserCancelled, model = InferenceTrace.Model(model.File),
 				image = !question.Image.IsEmpty, imageBytes = question.Image.Length, inputChars = question.Text?.Length,
 				answerChars = stats.AnswerChars, thinkingChars = stats.ThinkingChars,
 				retrievalMs = stats.RetrievalMs, referenceChars = stats.ReferenceChars, referenceHit = stats.ReferenceChars > 0,
@@ -475,8 +477,11 @@ internal sealed class LocalModel(string root, AppSettings settings, LibraryIndex
 				ramAvailableMib = endMem.AvailPhysMiB, commitAvailMib = endMem.AvailCommitMiB, engineWorkingSetMib = engineWsMib,
 				readyMs, firstTextMs, totalMs = watch.ElapsedMilliseconds, recoveries,
 				load = requestLoad,
-				plan = requestPlan != null ? InferenceTrace.Plan(requestPlan) : null });
+				plan = requestPlan != null ? InferenceTrace.Plan(requestPlan) : null };
 			if (entered) gate.Release();
+			standalone?.End(endReason ?? GenerationEndReason.TransportInterrupted,
+				firstTextMs.HasValue && outcome != "ok" && endReason != GenerationEndReason.UserCancelled,
+				0, watch.ElapsedMilliseconds);
 		}
 	}
 

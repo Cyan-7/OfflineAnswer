@@ -191,6 +191,8 @@ internal sealed class DeepSeekProvider : IStreamingAnswerProvider
 		{
 			AppLog.Event("online_generation", new
 			{
+				attemptId = RequestAccounting.Current?.Attempt(metrics), itemId = RequestAccounting.Current?.ItemId,
+				requestId = AppLog.Request.Value, generatedChars = metrics.RawAnswerChars,
 				isLoopback = AppSettings.IsLoopbackHttpUrl(endpoint),
 				image = !question.Image.IsEmpty, imageBytes = question.Image.Length,
 				http = httpStatus, finish = token.IsCancellationRequested ? GenerationMonitor.CancellationReason.ToString() : finish,

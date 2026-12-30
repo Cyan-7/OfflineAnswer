@@ -100,7 +100,7 @@ internal static class SseChatStream
 						metrics.FirstTokenMs ??= metrics.FirstAnswerMs;
 					}
 					buffer.Append(part);
-					metrics.AnswerChars = buffer.Length;
+					metrics.RawAnswerChars = metrics.AnswerChars = buffer.Length;
 					if (emit != null)
 					{
 						if (!generatingNotified)

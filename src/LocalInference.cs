@@ -22,7 +22,7 @@ internal static class LocalInference
 	internal static async Task<InferenceMetrics> RunAsync(HttpClient client, Uri address, string model, int context, Question question,
 		string reference, Func<AnswerChunk, ValueTask> emit, CancellationToken token,
 		int? reasoningBudget = null, CancellationToken exited = default, bool recovering = false, double? temperature = null, int seed = 42,
-		TimeProvider? clock = null, string? load = null, ExamRequest? exam = null)
+		TimeProvider? clock = null, string? load = null, ExamRequest? exam = null, bool protocolOnly = false)
 	{
 		if (question.Image.IsEmpty && exam is { Strategy.SpecialtyPrompts: true, Paper.Independent: true } &&
 			(reference.Length == 0 || exam.References.Length == exam.Paper.Parts.Length))
@@ -63,7 +63,8 @@ internal static class LocalInference
 			var body = new
 			{
 				model,
-				messages = AnswerInstructions.Messages(question, reference, retry, local: true, conciseVision: conciseVision,
+				messages = protocolOnly ? new object[] { new { role = "user", content = question.Text } }
+					: AnswerInstructions.Messages(question, reference, retry, local: true, conciseVision: conciseVision,
 					paper: promptPaper, correction: correction),
 				chat_template_kwargs = new { enable_thinking = budget > 0 },
 				reasoning_budget_tokens = budget,
@@ -83,6 +84,9 @@ internal static class LocalInference
 			};
 			long sent = Stopwatch.GetTimestamp();
 			using var trace = new InferenceTrace.Attempt(attempt + 1, budget, body.temperature, token, load);
+			trace.ProductPrompt = !protocolOnly;
+			trace.HasReference = reference.Length > 0;
+			trace.QualityCheck = exam?.Strategy.QualityCheck == true;
 			trace.Metrics.ConciseVision = conciseVision;
 			using var monitor = new GenerationMonitor(token, exited, clock);
 			try
@@ -184,6 +188,7 @@ internal static class LocalInference
 		for (int i = 0; i < paper.Parts.Length; i++)
 		{
 			token.ThrowIfCancellationRequested();
+			if (RequestAccounting.Current is { } accounting) accounting.ItemId = i + 1;
 			var sub = exam.ForPart(i);
 			var answer = new System.Text.StringBuilder();
 			async ValueTask Collect(AnswerChunk chunk)
