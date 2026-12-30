@@ -5,18 +5,18 @@ using OfflineAnswer;
 
 internal static class AnswerTests
 {
-	internal static string RuntimeDirectory
+	internal static string RuntimeDirectory => FindRuntimeDirectory(AppContext.BaseDirectory);
+
+	internal static string FindRuntimeDirectory(string start)
 	{
-		get
+		// Nested worktrees may have no model. Never fall through to the parent checkout.
+		for (var dir = new DirectoryInfo(start); dir != null; dir = dir.Parent)
 		{
-			// A normal dotnet run output is six levels below the workspace root.
-			for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
-			{
-				string runtime = Path.Combine(dir.FullName, ".offlineanswer");
-				if (Directory.Exists(Path.Combine(runtime, "model"))) return runtime;
-			}
-			return AppLog.RuntimeDirectory;
+			if (File.Exists(Path.Combine(dir.FullName, "src", "OfflineAnswer.csproj")) ||
+				Path.Exists(Path.Combine(dir.FullName, ".git")))
+				return Path.Combine(dir.FullName, ".offlineanswer");
 		}
+		return AppLog.RuntimeDirectory;
 	}
 
 	internal static async Task CheckVisionFallbackAsync()

@@ -757,6 +757,18 @@ static void RunUiHandoffTests()
 
 static void RunModelFreeSelfTests()
 {
+	var fixture = Directory.CreateTempSubdirectory("oa-worktree-");
+	try
+	{
+		Directory.CreateDirectory(Path.Combine(fixture.FullName, ".offlineanswer", "model"));
+		string nested = Path.Combine(fixture.FullName, ".worktrees", "agent");
+		Directory.CreateDirectory(Path.Combine(nested, "src"));
+		File.WriteAllText(Path.Combine(nested, "src", "OfflineAnswer.csproj"), "");
+		if (AnswerTests.FindRuntimeDirectory(Path.Combine(nested, "tests", "bin")) != Path.Combine(nested, ".offlineanswer"))
+			throw new Exception("Regression discovered a model outside its worktree.");
+	}
+	finally { fixture.Delete(true); }
+
 	// Hotkeys
 	if (HotkeyBinding.Parse("Alt+Shift+F8") is not { Modifiers: 5, Key: 0x77 }
 		|| HotkeyBinding.Parse("ctrl + Alt + b") is not { Modifiers: 3, Key: 'B' }

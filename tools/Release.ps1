@@ -1,7 +1,6 @@
 param(
     [string]$Version = '',
     [ValidateSet('patch', 'minor', 'major')][string]$Bump = 'patch',
-    [switch]$SkipTests,
     [switch]$SkipPush,
     [switch]$DryRun
 )
@@ -86,15 +85,7 @@ if ($DryRun) {
 }
 
 # 5. Run regression checks (matches GitHub Actions release workflow)
-if (-not $SkipTests) {
-    foreach ($flag in @('--update-smoke', '--model-smoke', '--config-smoke')) {
-        Write-Host "Running regression check: $flag"
-        & dotnet run --project (Join-Path $repoRoot 'tests\Regression\Regression.csproj') -c Release -- $flag
-        if ($LASTEXITCODE -ne 0) {
-            throw "Regression check failed ($flag) with exit code $LASTEXITCODE."
-        }
-    }
-}
+& (Join-Path $PSScriptRoot 'Test-Regression.ps1')
 
 # 6. Update <Version> in src/OfflineAnswer.csproj
 $csprojRaw = Get-Content -LiteralPath $csprojPath -Raw -Encoding UTF8

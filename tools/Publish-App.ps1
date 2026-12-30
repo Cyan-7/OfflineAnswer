@@ -1,4 +1,4 @@
-﻿param(
+param(
     [ValidateSet('Debug', 'Release')][string]$Configuration = 'Release',
     [string]$TargetRoot = (Split-Path $PSScriptRoot),
     [string]$Version = '',
@@ -109,11 +109,12 @@ try {
 
     # Stop ONLY processes executing from the specified TargetRoot.
     if (-not $SkipKill) {
-        $targetPrefix = $resolvedTarget + '\'
+        $runtimePrefix = $runtime + '\'
         $targets = Get-CimInstance Win32_Process | Where-Object {
             ($_.Name -in @('OfflineAnswer.exe', 'llama-server.exe')) -and
             $_.ExecutablePath -and
-            $_.ExecutablePath.StartsWith($targetPrefix, [StringComparison]::OrdinalIgnoreCase)
+            ([string]::Equals($_.ExecutablePath, $launcherPath, [StringComparison]::OrdinalIgnoreCase) -or
+             $_.ExecutablePath.StartsWith($runtimePrefix, [StringComparison]::OrdinalIgnoreCase))
         }
         foreach ($proc in $targets) {
             $p = Get-Process -Id $proc.ProcessId -ErrorAction SilentlyContinue
