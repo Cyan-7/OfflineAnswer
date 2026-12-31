@@ -24,6 +24,7 @@ internal static class LibraryQuestions
         string PositionDependenceReason = "unverified",
         bool MissingContext = false)
     {
+        internal QuestionLayout? Layout { get; init; }
         internal string[] OrderedContents { get; } = Options.Select(Canonical).ToArray();
         internal string[] Contents { get; } = Options.Select(Canonical).Order(StringComparer.Ordinal).ToArray();
     }
@@ -264,6 +265,13 @@ internal static class LibraryQuestions
 
     internal static Question? Parse(string text, bool document, string? bankKey = null)
     {
+        if (text.Length > 131072) return null;
+        var layout = QuestionLayout.Read(new(text));
+        bool table = QuestionLayout.HasTable(layout.Input.VerbatimText);
+        bool incomplete = !document && layout.State != Contracts.Completeness.Complete;
+        if (layout.Options.Length >= 2 && (layout.Options[0].Row == 0 ||
+            layout.Options.GroupBy(o => o.Row).Any(group => group.Count() > 1)))
+            text = layout.ParserText();
         string[] lines = text.ReplaceLineEndings("\n").Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
         if (lines.Length == 0) return null;
         var stem = new List<string>();
@@ -326,7 +334,7 @@ internal static class LibraryQuestions
                 stem.SkipLast(1).All(line => line.EndsWith('\\')))
                 raw = raw.Replace("\\\n", "\n");
             string name = UnitSpace.Replace(Canonical(raw), "");
-            return name.Length < (document ? 8 : 1) ? null : new(name, [], written, teacherLabel, OptionPositionDependence.Independent, "non_choice", HasExternalContextReference(name));
+            return name.Length < (document ? 8 : 1) ? null : new(name, [], written, teacherLabel, OptionPositionDependence.Independent, "non_choice", incomplete || HasExternalContextReference(QuestionLayout.Context(name, table))) { Layout = layout };
         }
         if (options.Count < 2 || options.Any(string.IsNullOrWhiteSpace)) return null;
         string[] contents = options.Select(Canonical).ToArray();
@@ -346,15 +354,15 @@ internal static class LibraryQuestions
         string normalized = Canonical(raw);
         if (normalized.Length < 6) return null;
         var dep = AnalyzePositionDependenceFromCanonical(normalized, contents);
-        bool missingContext = HasExternalContextReference(normalized, contents);
-        if (key == null) return document ? null : new(normalized, options.ToArray(), null, false, dep.Dependence, dep.Reason, missingContext);
+        bool missingContext = incomplete || HasExternalContextReference(QuestionLayout.Context(normalized, table), contents);
+        if (key == null) return document ? null : new(normalized, options.ToArray(), null, false, dep.Dependence, dep.Reason, missingContext) { Layout = layout };
         if (!ChoiceKey.IsMatch(key)) return null;
         var indices = key.Where(c => c is >= 'A' and <= 'H').Select(c => c - 'A').ToArray();
         if (indices.Length == 0 || indices.Distinct().Count() != indices.Length || indices.Any(i => i >= options.Count)) return null;
         // Order-first decoupling: preserve valid non-duplicate choice questions for exact same-order lookup.
         // Shuffled set-remapping requires explicit IOptionIndependenceOracle certification inside DocumentLibrary.Resolve.
         string result = string.Join('\n', indices.OrderBy(i => contents[i], StringComparer.Ordinal).Select(i => options[i]));
-        return new(normalized, options.ToArray(), result, false, dep.Dependence, dep.Reason, missingContext);
+        return new(normalized, options.ToArray(), result, false, dep.Dependence, dep.Reason, missingContext) { Layout = layout };
     }
 
     internal static bool SameAnswer(string a, string b) =>

@@ -5,7 +5,7 @@ namespace OfflineAnswer.Contracts;
 internal readonly record struct RequestKey(Guid Id, long Generation);
 internal readonly record struct EffectId(RequestKey Request, string Item, int Attempt);
 internal enum EffectState { ConfirmedNotApplied, Applied, Unknown }
-internal enum EndReason { Completed, Failed, Cancelled, Superseded, Revoked, Deadline, Budget, BlockedByUpstream, Busy, InvalidPlan }
+internal enum EndReason { Completed, Failed, Cancelled, Superseded, Revoked, Deadline, Budget, BlockedByUpstream, Busy, InvalidPlan, IncompleteInput, UnverifiedInput, MissingDependency, InputLimit }
 internal enum Completion { None, Partial, Full }
 internal enum DeliveryState { NotAttempted }
 internal sealed record ExecutionVersion(string Configuration, string Knowledge, string Capabilities,
@@ -15,11 +15,13 @@ internal sealed record PublishedSnapshot(ExecutionVersion Version, ImmutableDict
 internal sealed record RequestLimits(TimeSpan Interaction, TimeSpan Processing, TimeSpan Lifetime, Budget Total);
 internal sealed record CapturedBatch(string InputVersion, ImmutableArray<WorkItem> Items);
 internal abstract record Step;
-internal sealed record TrustedAnswer(string Source) : Step;
+internal enum DirectEligibility { Unverified, Incomplete, Eligible }
+internal delegate DirectEligibility InputGate(InputEnvelope input, InputRequest request);
+internal sealed record TrustedAnswer(string Source, InputGate? Gate = null) : Step;
 internal sealed record Calculate(decimal Left, char Operator, decimal Right) : Step;
 internal sealed record ModelStep(string Text, int OutputLimit, Func<CancellationToken, Task<TextFoundation>> Acquire) : Step;
 internal sealed record WorkItem(string Id, Step Step, Budget Minimum, Budget Cap, TimeSpan MinimumTime,
-    TimeSpan Slice, string? Requires = null, ModelStep? Upgrade = null);
+    TimeSpan Slice, string? Requires = null, ModelStep? Upgrade = null, InputRequest? Input = null);
 internal sealed record ItemResult(string Id, EndReason Reason, string? Body = null, TextResult? Model = null,
     VerificationReport? Verification = null);
 internal sealed record RequestResult(RequestKey Key, ExecutionVersion Version, string? InputVersion,

@@ -191,6 +191,26 @@ internal sealed partial class AnswerOrchestrator
         string id = item.Id;
         if (Session.Status(run) is { } stop) return new(id, stop);
         if (left() <= TimeSpan.Zero || token.IsCancellationRequested) return new(id, EndReason.Deadline);
+        var request = item.Input;
+        if (request == null && step is ModelStep plain) request = new(plain.Text);
+        if (request != null)
+        {
+            var plan = InputPipeline.Plan(request);
+            if (plan.Status != EndReason.Completed) return new(id, plan.Status);
+            if (step is ModelStep generation)
+                step = generation with { Text = plan.Prompt };
+            else if (step is TrustedAnswer candidate)
+            {
+                if (plan.Envelope is not { } envelope) return new(id, EndReason.InvalidPlan);
+                var eligibility = candidate.Gate?.Invoke(envelope, request);
+                if (eligibility == DirectEligibility.Incomplete) return new(id, EndReason.IncompleteInput);
+                if (eligibility != DirectEligibility.Eligible) return new(id, EndReason.UnverifiedInput);
+                if (inputVersion != envelope.InputRevision || !plan.Retained.IsEmpty ||
+                    request.Intent != null && request.Intent != InputIntent.Answer ||
+                    !string.IsNullOrWhiteSpace(request.OutputRequirement))
+                    return new(id, EndReason.InvalidPlan);
+            }
+        }
         if (step is TrustedAnswer direct)
         {
             if (!snapshot.AuthorizedAnswers.TryGetValue(new(direct.Source, inputVersion, id), out var body) || string.IsNullOrWhiteSpace(body))

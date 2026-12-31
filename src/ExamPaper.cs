@@ -96,7 +96,10 @@ internal sealed record ExamPaper(ExamKind Kind, string[] Parts, string[] Numbers
     public string? PointsPerQuestion => Regex.Match(Header, @"每(?:小|道)?题\s*(\d+(?:\.\d+)?)\s*分") is { Success: true } m ? m.Groups[1].Value : null;
     public string? TotalPoints => Regex.Match(Header, @"(?:共|满分|总分|合计|本题)\s*(\d+(?:\.\d+)?)\s*分") is { Success: true } m ? m.Groups[1].Value : null;
 
-    internal bool Independent => Parts.Length > 1 && (Header.Length == 0 || SimpleHeader) &&
+    internal bool HasNumberGap => Numbers.Zip(Numbers.Skip(1)).Any(pair =>
+        int.TryParse(pair.First, out int a) && int.TryParse(pair.Second, out int b) && b != a + 1);
+
+    internal bool Independent => !HasNumberGap && Parts.Length > 1 && (Header.Length == 0 || SimpleHeader) &&
         (Kind == ExamKind.Judgment || Kind is ExamKind.Choice or ExamKind.Single or ExamKind.Multiple && OptionCounts.All(n => n >= 2)) &&
         Parts.All(p => !Regex.IsMatch(p, @"上述|上题|前一题|共用|以下材料|根据材料|下图|如下图|根据下表|如图|材料题|根据第\s*\d+\s*题|上文|前文|第?\d+[~～至—-]\d+题|[共同]一材料|上一问|上一个问题|如上|据此|接上题"));
 
@@ -107,6 +110,12 @@ internal sealed record ExamPaper(ExamKind Kind, string[] Parts, string[] Numbers
 
     private static int CountOptions(string part)
     {
+        if (part.Length <= 131072)
+        {
+            var layout = QuestionLayout.Read(new(part));
+            if (layout.Options.Length >= 2)
+                return layout.ValidOptions ? layout.Options.Length : 0;
+        }
         var matches = OptionLine.Matches(part);
         if (matches.Count is < 2 or > 8) return 0;
         for (int i = 0; i < matches.Count; i++)

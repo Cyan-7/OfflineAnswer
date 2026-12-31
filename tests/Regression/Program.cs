@@ -175,11 +175,17 @@ if (args is ["--single-text-live", var assets])
     await SingleTextTests.RunAsync(Path.GetFullPath(assets));
     return;
 }
+if (args is ["--input"])
+{
+    await InputTests.Run(true);
+    return;
+}
 if (args is ["--coordinator"])
 {
     await CoordinatorTests.Run(true);
     return;
 }
+await InputTests.Run(false);
 await CoordinatorTests.Run(false);
 await SingleTextTests.RunAsync();
 await EvaluationTests.Run(report: false);

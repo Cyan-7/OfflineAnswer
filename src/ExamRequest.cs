@@ -60,7 +60,7 @@ internal sealed class ExamRequest(AnswerStrategy strategy)
 
         References = references.ToArray();
         Match = "exact";
-        if (paper == null || !stable || !Strategy.ShadowLookup) return true;
+        if (paper == null || paper.HasNumberGap || !stable || !Strategy.ShadowLookup) return true;
 
         var lines = new List<string>();
         foreach (var ev in found)
