@@ -576,6 +576,24 @@ await ExamTests.Run();
 await AnswerTests.CheckFieldTestLog();
 await LogUploadTests.RunAsync();
 
+// Cache evidence invariants use the same Node implementation as the offline verifier.
+// This entry never starts an engine or reads a benchmark campaign.
+var tree = new DirectoryInfo(AppContext.BaseDirectory);
+while (tree != null && !File.Exists(Path.Combine(tree.FullName, "tests", "Regression", "Regression.csproj")))
+    tree = tree.Parent;
+if (tree == null) throw new DirectoryNotFoundException("Regression worktree not found.");
+using (var tests = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("node")
+{
+    WorkingDirectory = tree.FullName,
+    UseShellExecute = false,
+    CreateNoWindow = true,
+    ArgumentList = { "--test", "tools/CacheBench.test.mjs" }
+}) ?? throw new InvalidOperationException("Could not start cache evidence tests."))
+{
+    await tests.WaitForExitAsync();
+    if (tests.ExitCode != 0) throw new Exception("Cache evidence tests failed.");
+}
+
 Console.WriteLine("ALL REGRESSION TESTS PASSED: placement, side/dropdown placement, hardware, chunking, workflow safety, cross-target rerun, image byte caps, streaming coalescing benchmark, spring physics, OCR cache keys, budget trimming, rapid index toggle, log redaction, endpoint credentials, strict URLs, SSE completion, code formatter, draft merge, model options, rich text, clipboard fidelity, recovery, local data checks, auto-update, and model manager.");
 
 static void RunUiHandoffTests()
