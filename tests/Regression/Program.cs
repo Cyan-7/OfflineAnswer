@@ -600,14 +600,16 @@ var tree = new DirectoryInfo(AppContext.BaseDirectory);
 while (tree != null && !File.Exists(Path.Combine(tree.FullName, "tests", "Regression", "Regression.csproj")))
     tree = tree.Parent;
 if (tree == null) throw new DirectoryNotFoundException("Regression worktree not found.");
-using (var tests = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("node")
+var cacheBenchTest = Path.Combine(tree.FullName, "tools", "CacheBench.test.mjs");
+if (File.Exists(cacheBenchTest))
 {
-    WorkingDirectory = tree.FullName,
-    UseShellExecute = false,
-    CreateNoWindow = true,
-    ArgumentList = { "--test", "tools/CacheBench.test.mjs" }
-}) ?? throw new InvalidOperationException("Could not start cache evidence tests."))
-{
+    using var tests = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("node")
+    {
+        WorkingDirectory = tree.FullName,
+        UseShellExecute = false,
+        CreateNoWindow = true,
+        ArgumentList = { "--test", "tools/CacheBench.test.mjs" }
+    }) ?? throw new InvalidOperationException("Could not start cache evidence tests.");
     await tests.WaitForExitAsync();
     if (tests.ExitCode != 0) throw new Exception("Cache evidence tests failed.");
 }

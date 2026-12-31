@@ -25,6 +25,23 @@
 /tools/Compare-LocalAnswers.ps1
 /tools/Test-AnswerQuality.ps1
 
+# CI workflows, local diagnostics, cache benchmarks & telemetry ops
+/.github/workflows/
+/tools/Collect-RestartEvidence.ps1
+/tools/Collect-RestartEvidence.cmd
+/tools/New-FieldTestKit.ps1
+/tools/Measure-Diagnostics.ps1
+/tools/CacheBench.mjs
+/tools/CacheBench.test.mjs
+/tools/CacheEvidence.mjs
+/tools/CacheReport.mjs
+/tools/CacheResources.ps1
+/tools/VerifyCacheBench.mjs
+/tests/CacheWorkload/
+/tools/Pull-TelemetryLogs.ps1
+/tools/Pull-TelemetryLogs.cmd
+/tools/telemetry-worker/
+
 # Published launcher, personal config, runtime data, rollback, build backups & release packages
 /OfflineAnswer.exe
 /config.json
