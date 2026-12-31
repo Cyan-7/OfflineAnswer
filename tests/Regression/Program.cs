@@ -165,6 +165,11 @@ if (args is ["--evaluate"])
 	await EvaluationTests.Run(report: true);
 	return;
 }
+if (args is ["--slot-live", var slotAssets])
+{
+    await SlotRecoveryTests.Run(Path.GetFullPath(slotAssets));
+    return;
+}
 if (args is ["--single-text-live", var assets])
 {
     await SingleTextTests.RunAsync(Path.GetFullPath(assets));
@@ -558,6 +563,7 @@ await OnlineTests.Run();
 
 // 10. Provider invariants and local data checks.
 await AnswerTests.Run();
+await SlotRecoveryTests.Run();
 await AdaptiveTests.Run();
 await PresentationTests.Run();
 RunModelFreeSelfTests();

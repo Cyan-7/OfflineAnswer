@@ -13,7 +13,7 @@ internal enum EngineExitState { Confirmed, Pending, Unknown, TimedOut }
 
 internal enum EngineLoadPhase { Spawning, VulkanInit, LoadingModel, OffloadingLayers, LoadingProjector, AllocatingKv, Listening }
 
-internal sealed class EngineStartException(EngineFault fault, string message, int? exitCode = null) : Exception(message)
+internal sealed class EngineStartException(EngineFault fault, string message, int? exitCode = null) : AnswerUnavailableException(message)
 {
 	internal int? ExitCode { get; } = exitCode;
 	internal EngineFault Fault { get; } = fault;
@@ -303,7 +303,7 @@ internal sealed class EngineSlot
 {
 	private readonly SemaphoreSlim gate = new(1, 1);
 	private readonly object sync = new();
-	private EngineExitHandle? pendingExit;
+	private readonly Queue<EngineExitHandle> exits = new();
 	private string? lastAdapterKey;
 	private long lastExitConfirmedTicks;
 
@@ -328,18 +328,19 @@ internal sealed class EngineSlot
 	{
 		lock (sync)
 		{
-			if (handle.State == EngineExitState.Confirmed)
-			{
-				// Never overwrite an unconfirmed old exit with a newer Confirmed handle.
-				if (pendingExit is null || pendingExit.VerifyStatus() == EngineExitState.Confirmed)
-				{
-					pendingExit = null;
-					if (handle.AdapterKey != null) lastAdapterKey = handle.AdapterKey;
-					lastExitConfirmedTicks = handle.ConfirmedTimestamp != 0 ? handle.ConfirmedTimestamp : Stopwatch.GetTimestamp();
-				}
-				return;
-			}
-			pendingExit = handle;
+			PruneConfirmed();
+			if (handle.State != EngineExitState.Confirmed || exits.Count == 0) exits.Enqueue(handle);
+			PruneConfirmed();
+		}
+	}
+
+	private void PruneConfirmed()
+	{
+		while (exits.TryPeek(out var handle) && handle.VerifyStatus() == EngineExitState.Confirmed)
+		{
+			exits.Dequeue();
+			if (handle.AdapterKey != null) lastAdapterKey = handle.AdapterKey;
+			lastExitConfirmedTicks = handle.ConfirmedTimestamp != 0 ? handle.ConfirmedTimestamp : Stopwatch.GetTimestamp();
 		}
 	}
 
@@ -354,16 +355,9 @@ internal sealed class EngineSlot
 	{
 		lock (sync)
 		{
-			if (pendingExit is null) return (null, null, EngineExitState.Confirmed);
-			var state = pendingExit.VerifyStatus();
-			if (state == EngineExitState.Confirmed)
-			{
-				if (pendingExit.AdapterKey != null) lastAdapterKey = pendingExit.AdapterKey;
-				lastExitConfirmedTicks = pendingExit.ConfirmedTimestamp != 0 ? pendingExit.ConfirmedTimestamp : Stopwatch.GetTimestamp();
-				pendingExit = null;
-				return (null, null, EngineExitState.Confirmed);
-			}
-			return (pendingExit.Pid, pendingExit.StartTimeUtcTicks, state);
+			PruneConfirmed();
+			return exits.TryPeek(out var handle) ? (handle.Pid, handle.StartTimeUtcTicks, handle.State)
+				: (null, null, EngineExitState.Confirmed);
 		}
 	}
 
@@ -377,29 +371,26 @@ internal sealed class EngineSlot
 
 	internal async Task WaitForExitAsync(TimeSpan timeout, CancellationToken token)
 	{
-		EngineExitHandle? handle;
-		lock (sync) handle = pendingExit;
-		if (handle is null) return;
-
-		var state = await handle.WaitAsync(timeout, token).ConfigureAwait(false);
-		if (state == EngineExitState.Confirmed)
+		long begin = Stopwatch.GetTimestamp();
+		while (true)
 		{
+			token.ThrowIfCancellationRequested();
+			EngineExitHandle handle;
 			lock (sync)
 			{
-				if (ReferenceEquals(pendingExit, handle))
-				{
-					if (handle.AdapterKey != null) lastAdapterKey = handle.AdapterKey;
-					lastExitConfirmedTicks = handle.ConfirmedTimestamp != 0 ? handle.ConfirmedTimestamp : Stopwatch.GetTimestamp();
-					pendingExit = null;
-				}
+				PruneConfirmed();
+				if (exits.Count == 0) return;
+				handle = exits.Peek();
 			}
-			return;
+			var left = timeout - Stopwatch.GetElapsedTime(begin);
+			var state = left <= TimeSpan.Zero ? EngineExitState.TimedOut :
+				await handle.WaitAsync(left, token).ConfigureAwait(false);
+			if (state == EngineExitState.Confirmed) continue;
+			AppLog.Event("engine_exit_unconfirmed", new { state, pid = handle.Pid });
+			throw new EngineBusyException(state, state == EngineExitState.TimedOut
+				? "上一个推理引擎尚未完全退出，已阻止重叠启动。请稍后重试或重启程序。"
+				: "无法确认上一个推理引擎是否已退出，已阻止重叠启动。请稍后重试或重启程序。");
 		}
-
-		AppLog.Event("engine_exit_unconfirmed", new { state, pid = handle.Pid });
-		throw new EngineBusyException(state, state == EngineExitState.TimedOut
-			? "上一个推理引擎尚未完全退出，已阻止重叠启动。请稍后重试或重启程序。"
-			: "无法确认上一个推理引擎是否已退出，已阻止重叠启动。请稍后重试或重启程序。");
 	}
 
 	internal void Release() => gate.Release();
@@ -429,31 +420,35 @@ internal sealed class EngineSession(PlanCandidate candidate, bool mounted) : IDi
 	private readonly CancellationTokenSource exit = new();
 	internal CancellationToken ExitToken => exit.Token;
 
-	internal Task<bool> WaitForIdleSlotAsync() => WaitForIdleSlotAsync(Client, Address, ExitToken, TimeSpan.FromSeconds(3));
+	// Warmup has no request scope. All candidates from one EnsureReadyAsync share its unique load ID.
+	private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<string, RecoveryBudget> warmups = new();
+	internal static RecoveryBudget LaunchBudget(string load) => RequestAccounting.Current?.Recovery ??
+		warmups.GetValue(load, static _ => new(TimeProvider.System));
+	private long sleepOffset;
+	private int actualContext;
+	internal Func<MemorySnapshot> ReadMemory { get; init; } = HardwareProfile.ReadMemory;
+	internal LoadAdmission Admission { get; init; } = RuntimeGuard.Admission;
+	internal int ActualContext => Volatile.Read(ref actualContext);
+	private string? engineFile;
+	private (long Size, long Write, long LibrarySize, long LibraryWrite) engineStamp;
+
+	internal async Task<bool> WaitForIdleSlotAsync()
+	{
+		TimeSpan? Cpu()
+		{
+			try { server.Refresh(); return server.TotalProcessorTime; }
+			catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { return null; }
+		}
+		var drain = new SlotDrain(TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(8));
+		var result = await drain.WaitAsync(Client, Address, ExitToken, Cpu).ConfigureAwait(false);
+		AppLog.Event("slot_observation", new { load = LoadId, state = result.State.ToString(),
+			result.Reason, result.Probes, result.ElapsedMs });
+		return result.State == SlotState.Idle && !Exited;
+	}
 
 	internal static async Task<bool> WaitForIdleSlotAsync(HttpClient client, Uri address, CancellationToken exited, TimeSpan limit)
-	{
-		using var grace = CancellationTokenSource.CreateLinkedTokenSource(exited);
-		grace.CancelAfter(limit);
-		try
-		{
-			while (!grace.IsCancellationRequested)
-			{
-				using var response = await client.GetAsync(new Uri(address, "slots"), grace.Token).ConfigureAwait(false);
-				if (response.IsSuccessStatusCode)
-				{
-					using var doc = System.Text.Json.JsonDocument.Parse(await response.Content.ReadAsStringAsync(grace.Token).ConfigureAwait(false));
-					if (doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Array && doc.RootElement.GetArrayLength() == 1 &&
-						doc.RootElement[0].ValueKind == System.Text.Json.JsonValueKind.Object &&
-						doc.RootElement[0].TryGetProperty("is_processing", out var active) &&
-						active.ValueKind == System.Text.Json.JsonValueKind.False) return true;
-				}
-				await Task.Delay(100, grace.Token).ConfigureAwait(false);
-			}
-		}
-		catch (Exception ex) when (ex is OperationCanceledException or HttpRequestException or IOException or System.Text.Json.JsonException) { }
-		return false;
-	}
+		=> (await new SlotDrain(limit, limit).WaitAsync(client, address, exited, () => null).ConfigureAwait(false)).State == SlotState.Idle;
+
 	internal PlanCandidate Candidate => candidate;
 	internal required string LoadId { get; init; }
 	internal int Attempt { get; init; } = 1;
@@ -474,6 +469,24 @@ internal sealed class EngineSession(PlanCandidate candidate, bool mounted) : IDi
 	internal async Task StartAsync(string engine, string modelPath, string alias, string projector, CancellationToken token, Action<int?, long?>? onSpawned = null)
 	{
 		var plan = candidate.Plan;
+		token.ThrowIfCancellationRequested();
+		var allowance = LaunchBudget(LoadId).ForLaunch(plan.UseGpu, Attempt);
+		using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
+		budget.CancelAfter(allowance);
+		token = budget.Token;
+		engineFile = Path.Combine(engine, "llama-server.exe");
+		engineStamp = EngineProbe.Stamp(engineFile);
+		sleepOffset = EngineProbe.SleepOffset();
+		var help = await EngineProbe.ProbeAsync(engine, token).ConfigureAwait(false);
+		if (candidate.Gpu != null && !EngineProbe.DeviceValid(candidate.Gpu, HardwareProfile.EnumerateAdapters()))
+			throw new EngineStartException(EngineFault.Device, "显卡或驱动已变化，需要重新探测。");
+		long size = (new FileInfo(modelPath).Length + 1048575) / 1048576;
+		if (mounted) size += (new FileInfo(projector).Length + 1048575) / 1048576;
+		long work = 320 + plan.EffectiveContextSize * (size > 2000 ? 72L : 48L) / 1024;
+		long estimatedRam = plan.UseGpu && candidate.Gpu is { IsDiscrete: true } gpu
+			? Math.Max(0, size - gpu.SafeVramMiB) : size;
+		using var admission = Admission.Enter(candidate.Gpu?.PhysicalKey ?? "cpu",
+			ReadMemory, work + estimatedRam, work + (plan.PreloadInMemory ? size : 0));
 		int port;
 		using (var listener = new TcpListener(IPAddress.Loopback, 0))
 		{
@@ -493,20 +506,25 @@ internal sealed class EngineSession(PlanCandidate candidate, bool mounted) : IDi
 			"--reasoning-format", "deepseek", "--no-context-shift",
 			"--reasoning-budget", Num(LocalInference.ReasoningLimit(plan.EffectiveContextSize))
 		];
-		foreach (string item in args.Concat(plan.BuildExtraArgs(mounted, mounted))) info.ArgumentList.Add(item);
+		var launch = args.Concat(plan.BuildExtraArgs(mounted, mounted)).ToList();
 		if (mounted)
 		{
-			info.ArgumentList.Add("--mmproj");
-			info.ArgumentList.Add(projector);
+			launch.Add("--mmproj");
+			launch.Add(projector);
 		}
+		foreach (string item in EngineProbe.SupportedArgs(help, launch)) info.ArgumentList.Add(item);
 		server.StartInfo = info;
 		server.ErrorDataReceived += Inspect;
 		server.OutputDataReceived += Inspect;
 		token.ThrowIfCancellationRequested();
 		server.EnableRaisingEvents = true;
 		server.Exited += OnExit;
-		started = server.Start();
-		if (!started) throw new InvalidOperationException("无法启动本地模型进程。");
+		try { started = server.Start(); }
+		catch (System.ComponentModel.Win32Exception)
+		{
+			throw new EngineStartException(EngineFault.Incompatible, "无法启动本地模型进程。");
+		}
+		if (!started) throw new EngineStartException(EngineFault.Incompatible, "无法启动本地模型进程。");
 		try
 		{
 			processId = server.Id;
@@ -515,13 +533,14 @@ internal sealed class EngineSession(PlanCandidate candidate, bool mounted) : IDi
 			if (exitProbeHandle.IsInvalid) { exitProbeHandle.Dispose(); exitProbeHandle = null; }
 		}
 		catch (Exception) { }
-		AttachKillOnCloseJob(server);
+		serverJob = AttachKillOnCloseJob(server);
 		onSpawned?.Invoke(processId, processStartTicks);
 		AppLog.DurableEvent("engine_spawned", new { load = LoadId, attempt = Attempt, mounted, hasJob = serverJob != 0, uptimeMs = Environment.TickCount64 });
 		server.BeginErrorReadLine();
 		server.BeginOutputReadLine();
 		long lastBusy = Stopwatch.GetTimestamp();
 		long lastCheck = lastBusy;
+		long? healthySince = null;
 		long lastRead = 0, lastResident = 0;
 		TimeSpan lastCpu = TimeSpan.Zero;
 		while (!server.HasExited)
@@ -555,6 +574,15 @@ internal sealed class EngineSession(PlanCandidate candidate, bool mounted) : IDi
 				using var response = await Client.GetAsync(new Uri(Address, "health"), probe.Token).ConfigureAwait(false);
 				if (response.IsSuccessStatusCode && !server.HasExited)
 				{
+					int actual = Volatile.Read(ref actualContext);
+					healthySince ??= Stopwatch.GetTimestamp();
+					if (actual == 0 && Stopwatch.GetElapsedTime(healthySince.Value) < TimeSpan.FromSeconds(2))
+					{
+						await Task.Delay(50, token).ConfigureAwait(false);
+						continue;
+					}
+					if (actual != plan.EffectiveContextSize)
+						throw new EngineStartException(EngineFault.Incompatible, "引擎实际上下文与请求不一致，已停止加载。");
 					ready = true;
 					AdvancePhase(EngineLoadPhase.Listening);
 					_ = ReadProcessMetrics();
@@ -672,6 +700,8 @@ internal sealed class EngineSession(PlanCandidate candidate, bool mounted) : IDi
 		if (string.IsNullOrEmpty(line.Data)) return;
 		if (!ready)
 		{
+			if (EngineProbe.ReadContext(line.Data) is int context)
+				Volatile.Write(ref actualContext, context);
 			if (ReadOffloadInfo(line.Data) is { } info)
 			{
 				Volatile.Write(ref offloaded, info.Offloaded);
@@ -688,12 +718,26 @@ internal sealed class EngineSession(PlanCandidate candidate, bool mounted) : IDi
 		if (reason != EngineFault.Unknown) Interlocked.CompareExchange(ref fault, (int)reason, 0);
 	}
 
-	internal void BeginRequest() => Volatile.Write(ref fault, 0);
+	internal void BeginRequest()
+	{
+		bool woke = EngineProbe.Woke(sleepOffset, EngineProbe.SleepOffset());
+		bool changed = engineFile != null && EngineProbe.Stamp(engineFile) != engineStamp;
+		bool reset = candidate.Gpu != null && !EngineProbe.DeviceValid(candidate.Gpu, HardwareProfile.EnumerateAdapters());
+		if (woke || changed || reset)
+		{
+			AppLog.Event("engine_invalidated", new { load = LoadId, woke, changed, reset });
+			Volatile.Write(ref fault, (int)(reset ? EngineFault.Device : EngineFault.EnvironmentChanged));
+			throw new IOException("运行环境已变化，需要重新加载本地引擎。");
+		}
+		Volatile.Write(ref fault, 0);
+	}
 
 	public void Dispose()
 	{
 		if (started) _ = ReadProcessMetrics();
 		if (Interlocked.Exchange(ref disposed, 1) != 0) return;
+		if (StopReason is "recovery" or "crashed" or "stall" or "slot_busy")
+			RequestAccounting.Current?.Recovery.RequireRecovery();
 		long begin = Stopwatch.GetTimestamp();
 		Client.Dispose();
 		bool confirmed = !started;
@@ -793,12 +837,13 @@ internal sealed class EngineSession(PlanCandidate candidate, bool mounted) : IDi
 		finally { server.Dispose(); }
 	}
 
-	private void AttachKillOnCloseJob(Process process)
+	internal static nint AttachKillOnCloseJob(Process process)
 	{
+		nint job = 0;
 		try
 		{
-			nint job = CreateJobObjectW(IntPtr.Zero, null);
-			if (job == IntPtr.Zero) return;
+			job = CreateJobObjectW(IntPtr.Zero, null);
+			if (job == IntPtr.Zero) return 0;
 			var info = new JobObjectExtendedLimitInformation
 			{
 				BasicLimitInformation = new JobObjectBasicLimitInformation
@@ -811,11 +856,15 @@ internal sealed class EngineSession(PlanCandidate candidate, bool mounted) : IDi
 				|| !AssignProcessToJobObject(job, process.Handle))
 			{
 				CloseHandle(job);
-				return;
+				return 0;
 			}
-			serverJob = job;
+			return job;
 		}
-		catch (Exception) { }
+		catch (Exception)
+		{
+			if (job != 0) CloseHandle(job);
+			return 0;
+		}
 	}
 
 	private const int JobObjectExtendedLimitInfoClass = 9;
@@ -875,5 +924,5 @@ internal sealed class EngineSession(PlanCandidate candidate, bool mounted) : IDi
 	private static extern bool AssignProcessToJobObject(nint job, nint process);
 
 	[DllImport("kernel32.dll", SetLastError = true)]
-	private static extern bool CloseHandle(nint handle);
+	internal static extern bool CloseHandle(nint handle);
 }

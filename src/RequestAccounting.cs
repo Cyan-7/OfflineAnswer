@@ -9,6 +9,8 @@ internal sealed class RequestAccounting : IDisposable
 	private static readonly AsyncLocal<RequestAccounting?> Active = new();
 	internal static RequestAccounting? Current => Active.Value;
 	private readonly RequestAccounting? previous = Current;
+	internal RecoveryBudget Recovery { get; } = Current?.Recovery ?? new(TimeProvider.System);
+	private readonly IDisposable foreground = RuntimeGuard.EnterForeground();
 	private readonly string? previousId = AppLog.Request.Value;
 	private readonly string id;
 	private readonly List<(int Item, int Body)> attempts = [];
@@ -105,6 +107,7 @@ internal sealed class RequestAccounting : IDisposable
 
 	public void Dispose()
 	{
+		foreground.Dispose();
 		Active.Value = previous;
 		AppLog.Request.Value = previousId;
 	}

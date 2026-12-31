@@ -33,6 +33,7 @@ internal static partial class WindowsOcr
 		for (uint index = 0; index < pdf.PageCount; index++)
 		{
 			cancellation.ThrowIfCancellationRequested();
+			await RuntimeGuard.YieldPageAsync(cancellation).ConfigureAwait(false);
 			using var page = pdf.GetPage(index);
 			using var stream = new InMemoryRandomAccessStream();
 			double scale = Math.Min(1550 / Math.Max(1, page.Size.Width), 2100 / Math.Max(1, page.Size.Height));

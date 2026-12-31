@@ -5,7 +5,7 @@ using System.Text.Json;
 
 namespace OfflineAnswer;
 
-internal enum EngineFault { Unknown, Memory, FlashAttention, Device, Model, Timeout, Projector }
+internal enum EngineFault { Unknown, Memory, FlashAttention, Device, Model, Timeout, Projector, EnvironmentChanged, Incompatible, RecoveryLimit }
 
 internal sealed record FailureWindow(EngineFault Reason, int Count, long AvailableMiB, DateTimeOffset Until)
 {
@@ -124,7 +124,7 @@ internal sealed class RuntimeProfileStore(string root)
 	[MethodImpl(MethodImplOptions.Synchronized)]
 	internal void RecordFailure(string key, EngineFault reason, long available, DateTimeOffset now)
 	{
-		if (reason is EngineFault.Model or EngineFault.Timeout) return;
+		if (reason is EngineFault.Model or EngineFault.Timeout or EngineFault.EnvironmentChanged or EngineFault.Incompatible or EngineFault.RecoveryLimit) return;
 		int count = Math.Min(6, 1 + (Data.Faults.GetValueOrDefault(key)?.Count ?? 0));
 		TimeSpan duration = FailureWindow.Duration(reason, count);
 		Data.Faults[key] = new(reason, count, available, now + duration);

@@ -172,7 +172,8 @@ internal static class InferencePlanner
 	internal static bool SkipAfter(PlanCandidate failed, PlanCandidate next, EngineFault fault)
 	{
 		if (fault is EngineFault.Model or EngineFault.Projector) return true;
-		if (fault == EngineFault.Timeout) return next.Plan.UseGpu;
+		if (fault == EngineFault.EnvironmentChanged) return false;
+		if (fault is EngineFault.Timeout or EngineFault.RecoveryLimit or EngineFault.Incompatible) return next.Plan.UseGpu;
 		if (next.Gpu?.Device != failed.Gpu?.Device || next.Gpu?.DeviceId != failed.Gpu?.DeviceId) return false;
 		return fault switch
 		{
