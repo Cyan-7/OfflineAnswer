@@ -1,13 +1,73 @@
 using System.Text;
+using System.Threading.Channels;
+using System.Runtime.ExceptionServices;
 using OfflineAnswer.Contracts;
 
 namespace OfflineAnswer.Core;
 
-internal sealed class AnswerOrchestrator(TimeSpan? silenceLimit = null)
+internal sealed partial class AnswerOrchestrator(TimeSpan? silenceLimit = null, TimeProvider? time = null)
 {
+    // The single foreground effect has exactly one reliable completion. Never let
+    // a slow projection consumer hold up either stream draining or settlement.
+    private int peakBufferedFrames;
+    internal int PeakBufferedFrames => Volatile.Read(ref peakBufferedFrames);
+
+    private async IAsyncEnumerable<Frame> ReadFrames(IAsyncEnumerable<Frame> stream,
+        CancellationTokenSource progress)
+    {
+        var data = Channel.CreateBounded<Frame>(16);
+        var control = Channel.CreateBounded<ExceptionDispatchInfo?>(1);
+        var wake = Channel.CreateBounded<byte>(new BoundedChannelOptions(1)
+            { SingleReader = true, FullMode = BoundedChannelFullMode.DropWrite });
+        var token = progress.Token;
+        using var signal = token.Register(() => wake.Writer.TryWrite(1));
+        async Task Produce()
+        {
+            ExceptionDispatchInfo? error = null;
+            try
+            {
+                await foreach (var frame in stream.WithCancellation(token).ConfigureAwait(false))
+                {
+                    await data.Writer.WriteAsync(frame, token).ConfigureAwait(false);
+                    // Only one producer can hold this orchestrator's execution lease.
+                    int depth = data.Reader.Count;
+                    if (depth > peakBufferedFrames) Volatile.Write(ref peakBufferedFrames, depth);
+                    wake.Writer.TryWrite(1);
+                }
+            }
+            catch (Exception ex) { error = ExceptionDispatchInfo.Capture(ex); }
+            await control.Writer.WriteAsync(error).ConfigureAwait(false);
+            wake.Writer.TryWrite(1);
+        }
+
+        var producer = Produce();
+        bool complete = false;
+        try
+        {
+            ExceptionDispatchInfo? failure = null;
+            while (true)
+            {
+                wake.Reader.TryRead(out _);
+                token.ThrowIfCancellationRequested();
+                if (control.Reader.TryRead(out var end)) { complete = true; failure = end; }
+                token.ThrowIfCancellationRequested();
+                for (int i = 0; i < 16 && data.Reader.TryRead(out var frame); ++i)
+                    yield return frame;
+                if (data.Reader.TryPeek(out _) || control.Reader.TryPeek(out _)) continue;
+                if (complete) { failure?.Throw(); yield break; }
+                await wake.Reader.WaitToReadAsync(token).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            if (!complete && !producer.IsCompleted) await progress.CancelAsync().ConfigureAwait(false);
+            await producer.ConfigureAwait(false);
+        }
+    }
+
     // The caller owns the session. The same deadline covers its acquisition and all later stages.
-    internal async Task<TextResult> RunAsync(string text, TimeSpan remaining, int outputLimit,
-        Func<CancellationToken, Task<TextFoundation>> acquire, CancellationToken cancellation)
+    private async Task<TextResult> GenerateAsync(string text, TimeSpan remaining, int outputLimit, long inputLimit,
+        Func<CancellationToken, Task<TextFoundation>> acquire, CancellationToken cancellation, Action sending)
     {
         TokenCount? input = null;
         Fingerprints? identity = null;
@@ -36,7 +96,7 @@ internal sealed class AnswerOrchestrator(TimeSpan? silenceLimit = null)
                 return Finish(StopReason.Incompatible);
             input = await foundation.Counter.CountAsync(prompt, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
-            if (input.Tokens <= 0 || (long)input.Tokens + outputLimit > foundation.Context)
+            if (input.Tokens <= 0 || input.Tokens > inputLimit || (long)input.Tokens + outputLimit > foundation.Context)
                 return Finish(StopReason.Context);
 
             var answer = new StringBuilder();
@@ -44,8 +104,8 @@ internal sealed class AnswerOrchestrator(TimeSpan? silenceLimit = null)
             progress.CancelAfter(silenceLimit ?? TimeSpan.FromSeconds(240));
             StopReason? end = null;
             int frames = 0;
-            await foreach (var frame in foundation.Backend.GenerateAsync(prompt, outputLimit, progress.Token)
-                .WithCancellation(progress.Token).ConfigureAwait(false))
+            sending();
+            await foreach (var frame in ReadFrames(foundation.Backend.GenerateAsync(prompt, outputLimit, progress.Token), progress).ConfigureAwait(false))
             {
                 progress.Token.ThrowIfCancellationRequested();
                 if (end != null || ++frames > 65536 || frame.ReasoningChars < 0 ||
